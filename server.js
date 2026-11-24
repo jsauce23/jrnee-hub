@@ -330,12 +330,31 @@ function friendlyGoogleError(j, product) {
   return `${product}: ${m || 'request failed'}`;
 }
 
+/* "All time" is a real option on the leads list, because a client logging
+   in to see their enquiries should not hit a three month wall.
+
+   Google will not serve analytics that far back, though: GA4 keeps 14
+   months by default and Search Console 16. So the analytics halves are
+   clamped to what Google actually has, and the client view says so rather
+   than quietly showing a shorter period under an "All time" heading. */
+const ALL_DAYS = 3650;
+const GA_MAX = 365, GSC_MAX = 480;
+const isAll = n => n >= ALL_DAYS;
+function parseDays(v) {
+  if (String(v) === 'all') return ALL_DAYS;
+  const n = parseInt(v, 10);
+  return [7, 28, 90].includes(n) ? n : 28;
+}
+
 /* ---------------- Netlify form leads ---------------- */
 async function netlifyLeads(siteId, n) {
   if (!NETLIFY_TOKEN) throw new Error('Netlify is not connected on the server yet.');
   const since = Date.now() - 2 * n * 864e5;
   let all = [];
-  for (let page = 1; page <= 5; page++) {
+  // 5 pages was a 500 submission ceiling. On an all time view that silently
+  // truncated a busy client's history, so page until Netlify runs out.
+  const maxPages = isAll(n) ? 60 : 5;
+  for (let page = 1; page <= maxPages; page++) {
     const r = await fetch(`https://api.netlify.com/api/v1/sites/${encodeURIComponent(siteId)}/submissions?per_page=100&page=${page}`,
       { headers: { Authorization: 'Bearer ' + NETLIFY_TOKEN } });
     if (r.status === 401) throw new Error('The Netlify token was rejected. Create a new one and update NETLIFY_TOKEN.');
@@ -351,7 +370,7 @@ async function netlifyLeads(siteId, n) {
   const prev = all.filter(s => t(s) < cutoff && t(s) >= since);
   return {
     count: { cur: cur.length, prev: prev.length },
-    leads: cur.slice(0, 50).map(s => {
+    leads: cur.slice(0, isAll(n) ? 600 : 50).map(s => {
       const d = s.data || {};
       return {
         id: s.id,
@@ -410,7 +429,7 @@ const ghlHeaders = token => ({ Authorization:'Bearer ' + token, Version:'2021-07
   'Content-Type':'application/json', Accept:'application/json' });
 
 /** Contacts added between two dates. Tries the search endpoint, falls back to the list one. */
-async function ghlContacts(c, startISO, endISO) {
+async function ghlContacts(c, startISO, endISO, allTime = false) {
   const token = GHL_TOKENS[c.id];
   if (!token) throw new Error(`No GoHighLevel token for "${c.id}" — add it to GHL_TOKENS in Render.`);
   const loc = c.ghlLocationId;
@@ -427,7 +446,7 @@ async function ghlContacts(c, startISO, endISO) {
   };
   const list = async () => {
     let all = [], startAfter = null, startAfterId = null;
-    for (let page = 0; page < 6; page++) {
+    for (let page = 0; page < (allTime ? 60 : 6); page++) {
       const qs = new URLSearchParams({ locationId: loc, limit: '100' });
       if (startAfter) { qs.set('startAfter', startAfter); qs.set('startAfterId', startAfterId); }
       const r = await fetch(`${GHL_BASE}/contacts/?` + qs, { headers: ghlHeaders(token) });
@@ -473,13 +492,14 @@ async function ghlContacts(c, startISO, endISO) {
   })).filter(l => { const t = new Date(l.when).getTime(); return t >= from && t <= to; });
 }
 
-async function ghlLeads(c, startISO, endISO, prevStartISO, prevEndISO) {
+async function ghlLeads(c, startISO, endISO, prevStartISO, prevEndISO, allTime = false) {
   const [cur, prev] = await Promise.all([
-    ghlContacts(c, startISO, endISO),
-    ghlContacts(c, prevStartISO, prevEndISO)
+    ghlContacts(c, startISO, endISO, allTime),
+    ghlContacts(c, prevStartISO, prevEndISO, allTime)
   ]);
   cur.sort((a, b) => new Date(b.when) - new Date(a.when));
-  return { count:{ cur:cur.length, prev:prev.length }, leads:cur.slice(0, 50), items:cur.slice(0, 40) };
+  return { count:{ cur:cur.length, prev:prev.length },
+           leads:cur.slice(0, allTime ? 600 : 50), items:cur.slice(0, 40) };
 }
 
 /** Whichever source this client uses. */
@@ -488,7 +508,7 @@ function leadsForDays(c, n) {
   const end = new Date(), start = new Date(Date.now() - n * 864e5);
   const pStart = new Date(Date.now() - 2 * n * 864e5);
   return usesGhl(c)
-    ? ghlLeads(c, start.toISOString(), end.toISOString(), pStart.toISOString(), start.toISOString())
+    ? ghlLeads(c, start.toISOString(), end.toISOString(), pStart.toISOString(), start.toISOString(), isAll(n))
     : netlifyLeads(c.netlifySiteId, n);
 }
 function leadsForPeriod(c, period) {
@@ -504,12 +524,16 @@ const hasLeadSource = c => usesGhl(c) || !!c.netlifySiteId;
    chatbot answers the same way whether it's a saved report or today's numbers. */
 function liveToReport(c, live, days) {
   const ga = live.ga, gs = live.gsc, ld = live.leads;
-  const period = {
-    id:'live', kind:'range', label:`The last ${days} days`,
-    span:`the last ${days} days`, days,
-    phrase:`over the last ${days} days`, prevPhrase:`in the ${days} days before`,
-    vs:`the ${days} days before`, nextLabel:'next'
-  };
+  /* These strings go into Ask JRNEE's prompt, so on All time they must not
+     say "the last 3650 days" — it would answer the client in those words. */
+  const period = isAll(days)
+    ? { id:'live', kind:'all', label:'All time', span:'the whole time the site has been live',
+        days, phrase:'since the site went live', prevPhrase:'before that',
+        vs:'the period before', nextLabel:'next' }
+    : { id:'live', kind:'range', label:`The last ${days} days`,
+        span:`the last ${days} days`, days,
+        phrase:`over the last ${days} days`, prevPhrase:`in the ${days} days before`,
+        vs:`the ${days} days before`, nextLabel:'next' };
   const numbers = {
     connected: { analytics: !!ga, search: !!gs, leads: !!ld },
     notes: live.errors || {}
@@ -552,7 +576,7 @@ async function askTarget(cid, reportId, days) {
   const c = CLIENTS.find(x => x.id === cid);
   if (!c) return null;
   if (reportId && reportId !== 'live') return REPORTS.getReport(cid, reportId);
-  const n = Math.max(1, Math.min(365, parseInt(days, 10) || 28));
+  const n = parseDays(days);
   const live = await cached(`r:${c.id}:${n}`, () => buildReport(c, n));   // same data the dashboard is showing
   return liveToReport(c, live, n);
 }
@@ -612,8 +636,9 @@ const gaId = c => String(c.ga4PropertyId || '').replace(/\D/g, '');
 async function buildReport(c, n) {
   const out = { client: publicClient(c), days: n, generated: new Date().toISOString(), ga: null, gsc: null, leads: null, errors: {} };
   const jobs = [];
-  if (gaId(c)) jobs.push(gaReport(gaId(c), n).then(v => out.ga = v, e => out.errors.ga = e.message)); else out.errors.ga = 'not_connected';
-  if (c.gscSiteUrl) jobs.push(gscReport(c.gscSiteUrl, n).then(v => out.gsc = v, e => out.errors.gsc = e.message)); else out.errors.gsc = 'not_connected';
+  if (isAll(n)) { out.allTime = true; out.gaDays = GA_MAX; out.gscDays = GSC_MAX; }
+  if (gaId(c)) jobs.push(gaReport(gaId(c), Math.min(n, GA_MAX)).then(v => out.ga = v, e => out.errors.ga = e.message)); else out.errors.ga = 'not_connected';
+  if (c.gscSiteUrl) jobs.push(gscReport(c.gscSiteUrl, Math.min(n, GSC_MAX)).then(v => out.gsc = v, e => out.errors.gsc = e.message)); else out.errors.gsc = 'not_connected';
   if (hasLeadSource(c)) jobs.push(leadsForDays(c, n).then(v => out.leads = v, e => out.errors.leads = e.message)); else out.errors.leads = 'not_connected';
   await Promise.all(jobs);
   return out;
@@ -689,9 +714,13 @@ function buildDashboard(clients) {
 
 const cache = new Map();
 const TTL = 10 * 60e3;
+const isFresh = hit => !!hit && Date.now() - hit.t < TTL;
+/* Read-only: returns what is already cached or nothing, never fetches. */
+const cachePeek = key => { const hit = cache.get(key); return isFresh(hit) ? hit.v : null; };
+
 async function cached(key, fn, fresh) {
   const hit = cache.get(key);
-  if (!fresh && hit && Date.now() - hit.t < TTL) return hit.v;
+  if (!fresh && isFresh(hit)) return hit.v;
   const v = await fn();
   cache.set(key, { t: Date.now(), v });
   return v;
@@ -765,8 +794,7 @@ async function apiV1(req, res, u) {
   const c = CLIENTS.find(x => x.id === grant.id);
   if (!c) return json(res, 404, { error: 'That client no longer exists.' });
 
-  let days = parseInt(u.searchParams.get('days'), 10);
-  if (![7, 28, 90].includes(days)) days = 28;
+  const days = parseDays(u.searchParams.get('days'));
 
   if (u.pathname === '/v1/ping') return json(res, 200, { ok: true, client: { id: c.id, name: c.name }, leadsAccess: grant.leads });
 
@@ -1377,11 +1405,17 @@ http.createServer(async (req, res) => {
       }
       const c = CLIENTS.find(x => x.id === id);
       if (!c) return json(res, 404, { error: 'That client isn’t in clients.json.' });
-      let n = parseInt(u.searchParams.get('days'), 10);
-      if (![7, 28, 90].includes(n)) n = 28;
+      const n = parseDays(u.searchParams.get('days'));
       const r = await cached(`r:${c.id}:${n}`, () => buildReport(c, n), u.searchParams.has('refresh'));
       let brief = null;
-      try { brief = liveBrief(c, r, n); } catch (e) { brief = null; }
+      /* The brief is prose about where things stand, and it leans on
+         cur-vs-prev. On All time the prior window is outside what Google
+         keeps, so prev comes back near zero and the brief would announce
+         growth that is really missing data. Use the 28-day figures, which
+         are nearly always already cached; if they are not, leave the card
+         out rather than print something untrue. */
+      const briefSrc = isAll(n) ? cachePeek(`r:${c.id}:28`) : r;
+      if (briefSrc) { try { brief = liveBrief(c, briefSrc, isAll(n) ? 28 : n); } catch (e) { brief = null; } }
       return json(res, 200, { ...r, brief });
     }
 

@@ -1554,7 +1554,7 @@ function lineChart(cur, prev, n){
   });
   const area = path(cur) + ` L${x(n-1)} ${y(0)} L${x(0)} ${y(0)} Z`;
   const lx = x(n-1), ly = y(cur[n-1] || 0);
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Visitors per day, this period compared with the one before">
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Visitors per day${prev.length ? ', this period compared with the one before' : ''}">
     <defs>
       <linearGradient id="fillG" x1="0" x2="0" y1="0" y2="1"><stop offset="0" style="stop-color:#1257FF;stop-opacity:.24"/><stop offset="1" style="stop-color:#1257FF;stop-opacity:0"/></linearGradient>
       <linearGradient id="dashG" x1="0" x2="1" y1="0" y2="0"><stop offset="0" style="stop-color:#22D3EE"/><stop offset="55%" style="stop-color:#1257FF"/><stop offset="100%" style="stop-color:#A78BFA"/></linearGradient>
@@ -1580,14 +1580,14 @@ function sectionState(err, label, how){
 
 
 /* data-specific lines for the dashboard, computed from what's on screen */
-function liveExplain(key, ga, gs, ld, n){
+function liveExplain(key, ga, gs, ld, n, allTime){
   const rows = [], pc = (c,p) => p ? Math.round((c-p)/p*100) : null;
   if (key === 'glance' && ga){
     const v = ga.totals.cur.activeUsers, pv = ga.totals.prev.activeUsers;
     const lead = ld && ld.count ? ld.count.cur : null;
     if (lead && v) rows.push({ t:'How many visitors turned into enquiries',
       text:`${fmt(lead)} out of ${fmt(v)} people who visited — roughly 1 in every ${Math.round(v/Math.max(lead,1))}. For a local service business anything better than about 1 in 50 is a site doing its job.` });
-    if (pv) rows.push({ t:'Against the period before',
+    if (pv && !allTime) rows.push({ t:'Against the period before',
       text:`${fmt(v)} visitors, ${v>=pv?'up':'down'} ${Math.abs(pc(v,pv))}% on ${fmt(pv)}.` });
   }
   if (key === 'sources' && ga && ga.channels.length){
@@ -1625,7 +1625,9 @@ function liveExplain(key, ga, gs, ld, n){
       text:`${quick.path} got ${fmt(quick.views)} views but people left after ${dur(quick.avgTime)}.` });
   }
   if (key === 'leads' && ld && ld.count){
-    rows.push({ t:'How many', text:`${fmt(ld.count.cur)} in the last ${n} days${ld.count.prev?`, against ${fmt(ld.count.prev)} the ${n} days before`:''}.` });
+    rows.push({ t:'How many', text: allTime
+      ? `${fmt(ld.count.cur)} in total, every enquiry the site has ever taken.`
+      : `${fmt(ld.count.cur)} in the last ${n} days${ld.count.prev?`, against ${fmt(ld.count.prev)} the ${n} days before`:''}.` });
     const items = ld.items || ld.leads || [];
     const withPhone = items.filter(l => l.phone).length;
     if (withPhone) rows.push({ t:'How to reach them',
@@ -1696,23 +1698,29 @@ function animateDash(){
   });
 }
 
-function liveWins(ga, gs, ld, n){
+function liveWins(ga, gs, ld, n, allTime){
   const w = [], pc = (c,p) => p ? Math.round((c-p)/p*100) : null;
   const push = (big, label, colour) => { if (w.length < 3) w.push({ big, label, colour }); };
-  if (ld && ld.count && ld.count.prev && ld.count.cur > ld.count.prev)
+  /* No "up on the period before" wins on All time. The prior window falls
+     outside what Google keeps, so a property with a little residual data
+     back there would show a percentage in the thousands — a number that is
+     entirely an artefact of retention, printed in the biggest type on the
+     page. The page-one count and the lifetime enquiry total still stand. */
+  const vs = !allTime;
+  if (vs && ld && ld.count && ld.count.prev && ld.count.cur > ld.count.prev)
     push('+' + pc(ld.count.cur, ld.count.prev) + '%', 'more enquiries than the period before', '#34D399');
-  if (ga && ga.totals.prev.activeUsers && ga.totals.cur.activeUsers > ga.totals.prev.activeUsers)
+  if (vs && ga && ga.totals.prev.activeUsers && ga.totals.cur.activeUsers > ga.totals.prev.activeUsers)
     push('+' + pc(ga.totals.cur.activeUsers, ga.totals.prev.activeUsers) + '%', 'more people visiting your site', '#22D3EE');
-  if (gs && gs.totals.prev.clicks && gs.totals.cur.clicks > gs.totals.prev.clicks)
+  if (vs && gs && gs.totals.prev.clicks && gs.totals.cur.clicks > gs.totals.prev.clicks)
     push('+' + pc(gs.totals.cur.clicks, gs.totals.prev.clicks) + '%', 'more clicks from Google', '#A78BFA');
   if (gs && gs.queries && gs.queries.length){
     const p1 = gs.queries.filter(q => q.position <= 10).length;
     if (p1) push(String(p1), `search${p1===1?'':'es'} where you show up on page one`, '#FBBF24');
   }
-  if (ga && ga.totals.prev.averageSessionDuration && ga.totals.cur.averageSessionDuration > ga.totals.prev.averageSessionDuration)
+  if (vs && ga && ga.totals.prev.averageSessionDuration && ga.totals.cur.averageSessionDuration > ga.totals.prev.averageSessionDuration)
     push(dur(ga.totals.cur.averageSessionDuration), 'average visit, up on the period before', '#FF4D8D');
   if (ld && ld.count && ld.count.cur && !w.length)
-    push(String(ld.count.cur), `enquir${ld.count.cur===1?'y':'ies'} in the last ${n} days`, '#34D399');
+    push(String(ld.count.cur), `enquir${ld.count.cur===1?'y':'ies'} ${allTime ? 'in total' : 'in the last ' + n + ' days'}`, '#34D399');
   return w;
 }
 
@@ -1724,7 +1732,11 @@ async function showReport(fresh){
   catch(e){ view.innerHTML = `<a class="back admin" href="#/clients">← All clients</a><div class="notice"><b>Couldn't load this report.</b> ${esc(e.message)}</div>`; return; }
 
   const c = r.client, n = r.days, ga = r.ga, gs = r.gsc, ld = r.leads, er = r.errors || {};
-  ASK_CTX = { report: 'live', client: state.id, days: n };
+  const allTime = !!r.allTime;
+  /* state.days, not n: n is 3650 on All time and the server only widens the
+     window for the literal 'all', so sending n would have Ask JRNEE quietly
+     answering from 28 days while the page showed everything. */
+  ASK_CTX = { report: 'live', client: state.id, days: state.days };
   const start = dayDate(n, 0), end = dayDate(n, n - 1);
 
   /* KPIs */
@@ -1732,16 +1744,21 @@ async function showReport(fresh){
       <small>${label}</small><div class="v">${/\d/.test(String(value)) ? `<span data-count2="${esc(String(value))}">0</span>` : value}${d || ''}</div>
       <div class="n">${note}</div></div>`;
   let leadVal = '—', leadD = '', leadNote = 'Not connected yet', leadMissing = true;
-  if (ld){ leadVal = fmt(ld.count.cur); leadD = delta(ld.count.cur, ld.count.prev); leadNote = 'Form submissions from the site'; leadMissing = false; }
-  else if (ga && ga.keyEvents.cur != null){ leadVal = fmt(ga.keyEvents.cur); leadD = delta(ga.keyEvents.cur, ga.keyEvents.prev); leadNote = 'Key actions tracked in Analytics'; leadMissing = false; }
+  /* On All time there is nothing honest to compare against — Google only
+     keeps 14 months of analytics and 16 of search, so the "period before"
+     a 12-month window is mostly missing rather than quiet, and a delta off
+     it would read as growth that never happened. cmp() drops them all. */
+  const cmp = (a, b, f = delta) => allTime ? '' : f(a, b);
+  if (ld){ leadVal = fmt(ld.count.cur); leadD = cmp(ld.count.cur, ld.count.prev); leadNote = 'Form submissions from the site'; leadMissing = false; }
+  else if (ga && ga.keyEvents.cur != null){ leadVal = fmt(ga.keyEvents.cur); leadD = cmp(ga.keyEvents.cur, ga.keyEvents.prev); leadNote = 'Key actions tracked in Analytics'; leadMissing = false; }
 
   const kpis = `<div class="kpis">
-    ${kpi('People who visited', ga ? fmt(ga.totals.cur.activeUsers) : '—', ga ? delta(ga.totals.cur.activeUsers, ga.totals.prev.activeUsers) : '',
+    ${kpi('People who visited', ga ? fmt(ga.totals.cur.activeUsers) : '—', ga ? cmp(ga.totals.cur.activeUsers, ga.totals.prev.activeUsers) : '',
         ga ? `${fmt(ga.totals.cur.sessions)} visits · ${dur(ga.totals.cur.averageSessionDuration)} average` : 'Analytics not connected', 'var(--blue)', !ga)}
     ${kpi('Leads', leadVal, leadD, leadNote, 'var(--green)', leadMissing)}
-    ${kpi('Clicks from Google', gs ? fmt(gs.totals.cur.clicks) : '—', gs ? delta(gs.totals.cur.clicks, gs.totals.prev.clicks) : '',
+    ${kpi('Clicks from Google', gs ? fmt(gs.totals.cur.clicks) : '—', gs ? cmp(gs.totals.cur.clicks, gs.totals.prev.clicks) : '',
         gs ? `Shown ${fmt(gs.totals.cur.impressions)} times in search` : 'Search Console not connected', 'var(--cyan)', !gs)}
-    ${kpi('Average Google position', gs && gs.totals.cur.position ? gs.totals.cur.position.toFixed(1) : '—', gs ? posDelta(gs.totals.cur.position, gs.totals.prev.position) : '',
+    ${kpi('Average Google position', gs && gs.totals.cur.position ? gs.totals.cur.position.toFixed(1) : '—', gs ? cmp(gs.totals.cur.position, gs.totals.prev.position, posDelta) : '',
         gs ? 'Lower is better · 1 is the top result' : 'Search Console not connected', 'var(--violet)', !gs)}
   </div>`;
 
@@ -1750,10 +1767,15 @@ async function showReport(fresh){
   const gaState = sectionState(er.ga, 'Google Analytics', 'Add this client\'s GA4 property ID to <code>clients.json</code>.');
   if (ga){
     const total = ga.series.cur.reduce((a,b) => a+b, 0);
+    /* On All time n is 3650 but the server clamped Analytics to what Google
+       keeps, so the series is shorter than n. Draw over its real length or
+       the whole year lands in the left tenth of the frame, dated ten years
+       back. The comparison line is dropped for the reason cmp() exists. */
+    const cn = allTime ? ga.series.cur.length : n;
     chart = `<section class="sec card">
       <div class="sec-h"><h2>Visitors per day</h2>
-        <div class="legend"><span><i></i>Last ${n} days</span><span><i class="p"></i>The ${n} days before</span></div></div>
-      ${total ? lineChart(ga.series.cur, ga.series.prev, n) : '<div class="empty"><b>No visits recorded in this period</b>Numbers appear here once the site is live and getting traffic.</div>'}
+        <div class="legend"><span><i></i>${allTime ? 'Last 12 months' : 'Last ' + n + ' days'}</span>${allTime ? '' : `<span><i class="p"></i>The ${n} days before</span>`}</div></div>
+      ${total ? lineChart(ga.series.cur, allTime ? [] : ga.series.prev, cn) : '<div class="empty"><b>No visits recorded in this period</b>Numbers appear here once the site is live and getting traffic.</div>'}
     </section>`;
   } else chart = `<section class="sec card hide-present"><div class="sec-h"><h2>Visitors per day</h2></div>${gaState.html}</section>`;
 
@@ -1805,7 +1827,7 @@ async function showReport(fresh){
   } else leads = ldState.html;
 
   const hp = st => st ? 'hide-present' : '';
-  const wins = liveWins(ga, gs, ld, n);
+  const wins = liveWins(ga, gs, ld, n, allTime);
   view.innerHTML = `
     <a class="back admin" href="#/clients">← All clients</a>
     <div class="hero">
@@ -1827,25 +1849,27 @@ async function showReport(fresh){
         `<div class="hwin" style="--wc:${x.colour}"><b data-count2="${esc(x.big)}">0</b><span>${esc(x.label)}</span></div>`).join('')}</div>` : ''}
     </div>
     <div class="rh">
-      <div class="rt"><div class="eyebrow" style="color:var(--muted)">Last ${n} days</div></div>
+      <div class="rt"><div class="eyebrow" style="color:var(--muted)">${allTime ? 'All time' : 'Last ' + n + ' days'}</div></div>
       <div class="ctl">
         <div class="pills" role="group" aria-label="Time period">
           ${[7,28,90].map(d => `<button type="button" data-d="${d}" class="${d === n ? 'on' : ''}">${d} days</button>`).join('')}
+          <button type="button" data-d="all" class="${allTime ? 'on' : ''}">All time</button>
         </div>
         <button class="tbtn admin" id="refreshRep" type="button"><svg viewBox="0 0 20 20"><path d="M16 10a6 6 0 1 1-2-4.5M16 4v3.5h-3.5"/></svg><span>Refresh</span></button>
       </div>
     </div>
-    <div class="stamp"><span class="live">Live data</span>${fdate(start)} – ${fdate(end)} · updated ${esc(ago(r.generated))}</div>
+    <div class="stamp"><span class="live">Live data</span>${allTime ? 'Every lead on record' : fdate(start) + ' – ' + fdate(end)} · updated ${esc(ago(r.generated))}</div>
+    ${allTime ? '<div class="stamp" style="margin-top:6px">Visitor and search numbers below cover the last 12 months. Google does not keep them longer than that.</div>' : ''}
     ${(ga || gs || ld) ? '' : '<div class="empty" style="margin-top:22px"><b>This report is still being set up</b>Your numbers will appear here as soon as your site\'s accounts are connected.</div>'}
     ${kpis}
     ${chart}
     <div class="two">
-      <section class="sec card ${hp(gaState)}"><div class="sec-h"><h2>Where visitors came from</h2></div>${sources}${liveExplain('sources', ga, gs, ld, n)}${askBlock('sources')}</section>
-      <section class="sec card ${hp(gaState)}"><div class="sec-h"><h2>What they used</h2><p>Share of visits by device</p></div>${devices}${liveExplain('devices', ga, gs, ld, n)}${askBlock('devices')}</section>
+      <section class="sec card ${hp(gaState)}"><div class="sec-h"><h2>Where visitors came from</h2></div>${sources}${liveExplain('sources', ga, gs, ld, n, allTime)}${askBlock('sources')}</section>
+      <section class="sec card ${hp(gaState)}"><div class="sec-h"><h2>What they used</h2><p>Share of visits by device</p></div>${devices}${liveExplain('devices', ga, gs, ld, n, allTime)}${askBlock('devices')}</section>
     </div>
-    <section class="sec card ${hp(gsState)}"><div class="sec-h"><h2>What people searched on Google</h2><p>Searches where this site showed up${gs ? ` · data to ${esc(gs.range.endDate)}` : ''}</p></div>${queries}${liveExplain('search', ga, gs, ld, n)}${askBlock('search')}</section>
-    <section class="sec card ${hp(gaState)}"><div class="sec-h"><h2>Most-visited pages</h2></div>${pages}${liveExplain('pages', ga, gs, ld, n)}${askBlock('pages')}</section>
-    <section class="sec card ${hp(ldState)}"><div class="sec-h"><h2>Leads from the website</h2><p>Every form submission, newest first</p></div>${leads}${liveExplain('leads', ga, gs, ld, n)}${askBlock('leads')}</section>
+    <section class="sec card ${hp(gsState)}"><div class="sec-h"><h2>What people searched on Google</h2><p>Searches where this site showed up${gs ? ` · data to ${esc(gs.range.endDate)}` : ''}</p></div>${queries}${liveExplain('search', ga, gs, ld, n, allTime)}${askBlock('search')}</section>
+    <section class="sec card ${hp(gaState)}"><div class="sec-h"><h2>Most-visited pages</h2></div>${pages}${liveExplain('pages', ga, gs, ld, n, allTime)}${askBlock('pages')}</section>
+    <section class="sec card ${hp(ldState)}"><div class="sec-h"><h2>Leads from the website</h2><p>${allTime ? 'Every form submission ever, newest first' : 'Every form submission, newest first'}</p></div>${leads}${liveExplain('leads', ga, gs, ld, n, allTime)}${askBlock('leads')}</section>
     ${briefCard(r.brief, c, n)}
     <section class="card brandfoot rv2">
       <svg class="bmark" viewBox="0 0 34 34" aria-hidden="true">
@@ -1860,7 +1884,9 @@ async function showReport(fresh){
       <div class="bmeta" style="margin-top:6px"><span>JRNEE Technologies LLC · jrnee.ai</span></div>
     </section>`;
 
-  view.querySelectorAll('.pills button').forEach(b => b.onclick = () => { state.days = +b.dataset.d; store('hub-days', String(state.days)); showReport(); });
+  view.querySelectorAll('.pills button').forEach(b => b.onclick = () => {
+    state.days = b.dataset.d === 'all' ? 'all' : +b.dataset.d;
+    store('hub-days', String(state.days)); showReport(); });
   const rb = $('#refreshRep'); if (rb) rb.onclick = () => showReport(true);
   wireAsk();
   animateDash();
@@ -3283,7 +3309,8 @@ function route(){
   else { state.id = null; showDashboard(); }
   scrollTo(0, 0);
 }
-state.days = [7,28,90].includes(+store('hub-days')) ? +store('hub-days') : 28;
+state.days = store('hub-days') === 'all' ? 'all'
+  : ([7,28,90].includes(+store('hub-days')) ? +store('hub-days') : 28);
 function setTab(t){ document.querySelectorAll('.tabs a').forEach(a=>a.classList.toggle('on', a.dataset.tab===t)); }
 addEventListener('hashchange', route);
 // so a new lead is visible on the tab without opening it
