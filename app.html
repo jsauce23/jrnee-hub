@@ -1026,6 +1026,7 @@ img,svg,video,canvas{max-width:100%;height:auto}
       <a href="#/" data-tab="dash"><span class="lg">My&nbsp;</span>Dashboard</a>
       <a href="#/leads" data-tab="leads">Leads<span class="lbadge" id="leadBadge" hidden></span></a>
       <a href="#/nominations" data-tab="nominations">Giveaway<span class="lbadge" id="nomBadge" hidden></span></a>
+      <a href="#/forms" data-tab="forms">Form exports</a>
       <a href="#/clients" data-tab="clients">Clients</a>
       <a href="#/reports" data-tab="reports">Reports</a>
       <a href="#/questions" data-tab="questions">Questions</a>
@@ -1338,6 +1339,74 @@ function setLeadBadge(n){
 async function refreshLeadBadge(){
   try { const d = await api('/api/leads'); setLeadBadge((d.leads||[]).filter(l=>l.status!=='done').length); }
   catch(e){}
+}
+
+/* ================= form exports ================= */
+/* Everything a site's forms have ever collected, grouped by form, with every
+   field the form asked for. The leads view flattens submissions to name,
+   email, phone and message, which loses the columns a printer actually needs
+   off a business card order. This keeps them all and hands back a CSV. */
+const prettyField = k => k.replace(/[_-]+/g,' ').replace(/\s+/g,' ').trim().replace(/^./, c => c.toUpperCase());
+
+async function showForms(clientId){
+  document.body.classList.remove('present');
+  $('#presentBtn').hidden = true;
+
+  let cls = (window.__FORM_CLIENTS || null);
+  if (!cls){
+    view.innerHTML = loading('Loading clients…');
+    try { cls = (await api('/api/clients')).clients || []; window.__FORM_CLIENTS = cls; }
+    catch(e){ view.innerHTML = `<div class="notice"><b>Couldn't load clients.</b> ${esc(e.message)}</div>`; return; }
+  }
+  const id = clientId || (cls.find(c => c.id === 'marco') ? 'marco' : (cls[0]||{}).id);
+  if (!id){ view.innerHTML = `<div class="head"><h1>Form exports</h1></div>
+    <div class="empty"><b>No clients yet</b></div>`; return; }
+
+  const picker = `<div class="pills">${cls.map(c =>
+    `<button data-c="${esc(c.id)}"${c.id===id?' class="on"':''}>${esc(c.name)}</button>`).join('')}</div>`;
+
+  view.innerHTML = `<div class="head"><h1>Form exports</h1></div>${picker}
+    <div id="fbody">${loading('Reading every submission on the site…')}</div>`;
+  const wire = () => view.querySelectorAll('.pills button').forEach(b =>
+    b.onclick = () => { location.hash = '#/forms/' + encodeURIComponent(b.dataset.c); });
+  wire();
+
+  let d;
+  try { d = await api('/api/forms?client=' + encodeURIComponent(id)); }
+  catch(e){ $('#fbody').innerHTML = `<div class="notice"><b>Couldn't load submissions.</b> ${esc(e.message)}</div>`; return; }
+
+  const forms = d.forms || [];
+  if (!forms.length){
+    $('#fbody').innerHTML = `<div class="empty"><b>No form submissions on this site yet</b>Anything submitted through a form on ${esc(d.client.name)}'s site will show up here.</div>`;
+    return;
+  }
+
+  let picked = d.suggested || forms[0].name;
+  const render = () => {
+    const g = forms.find(f => f.name === picked) || forms[0];
+    const tabs = forms.length > 1
+      ? `<div class="pills" id="ftabs" style="margin-top:14px">${forms.map(f =>
+          `<button data-f="${esc(f.name)}"${f.name===g.name?' class="on"':''}>${esc(f.name)} · ${f.count}</button>`).join('')}</div>`
+      : '';
+    const csv = `/api/forms.csv?client=${encodeURIComponent(id)}&form=${encodeURIComponent(g.name)}`;
+    $('#fbody').innerHTML = `${tabs}
+      <div class="head" style="margin-top:18px;align-items:center">
+        <div><h2 style="margin:0">${esc(g.name)}</h2>
+          <p class="muted" style="margin:4px 0 0;font-size:13.5px">${g.count} submission${g.count===1?'':'s'} · ${g.fields.length} field${g.fields.length===1?'':'s'}</p></div>
+        <a class="tbtn" href="${csv}" download>Download CSV</a>
+      </div>
+      <div class="tscroll"><table>
+        <thead><tr><th>Submitted</th>${g.fields.map(f=>`<th>${esc(prettyField(f))}</th>`).join('')}</tr></thead>
+        <tbody>${g.rows.map(r => `<tr>
+          <td style="white-space:nowrap">${esc(new Date(r._when).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}))}</td>
+          ${g.fields.map(f=>`<td>${esc(r[f]||'')}</td>`).join('')}
+        </tr>`).join('')}</tbody>
+      </table></div>`;
+    const ft = $('#ftabs');
+    if (ft) ft.querySelectorAll('button').forEach(b =>
+      b.onclick = () => { picked = b.dataset.f; render(); });
+  };
+  render();
 }
 
 /* ================= giveaway nominations ================= */
@@ -3292,6 +3361,8 @@ function route(){
   if (qt){ setTab('questions'); qt[1] ? showThread(decodeURIComponent(qt[1]), decodeURIComponent(qt[2])) : showQuestions(); scrollTo(0,0); return; }
   const m  = hs.match(/^#\/c\/([\w-]+)/);
   const rp = hs.match(/^#\/reports(?:\/([\w-]+))?(?:\/([\w-]+))?/);
+  const fm = hs.match(/^#\/forms(?:\/([^/]+))?$/);
+  if (fm){ setTab('forms'); showForms(fm[1] ? decodeURIComponent(fm[1]) : null); scrollTo(0,0); return; }
   if (hs === '#/leads'){ setTab('leads'); showLeads(); scrollTo(0,0); return; }
   if (hs === '#/nominations'){ setTab('nominations'); showNominations(); scrollTo(0,0); return; }
   if (hs === '#/commissions'){ setTab('commissions'); showCommissions(); scrollTo(0,0); return; }

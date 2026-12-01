@@ -385,6 +385,80 @@ async function netlifyLeads(siteId, n) {
   };
 }
 
+/* ---------------------------------------------------------------------------
+   Form exports (business cards and anything else with custom fields).
+
+   netlifyLeads() flattens every submission down to name/email/phone/message,
+   which is right for a lead but throws away everything else. A business card
+   order carries job title, credentials, direct line, whatever the form asks
+   for, and those are exactly the fields the printer needs. So this keeps the
+   raw data object and works out the columns from the submissions themselves.
+--------------------------------------------------------------------------- */
+async function netlifyAllSubmissions(siteId) {
+  if (!NETLIFY_TOKEN) throw new Error('Netlify is not connected on the server yet.');
+  let all = [];
+  for (let page = 1; page <= 60; page++) {
+    const r = await fetch(`https://api.netlify.com/api/v1/sites/${encodeURIComponent(siteId)}/submissions?per_page=100&page=${page}`,
+      { headers: { Authorization: 'Bearer ' + NETLIFY_TOKEN } });
+    if (r.status === 401) throw new Error('The Netlify token was rejected. Create a new one and update NETLIFY_TOKEN.');
+    if (r.status === 404) throw new Error("Netlify can't find that site. Check the site ID in clients.json.");
+    if (!r.ok) throw new Error('Netlify request failed (' + r.status + ').');
+    const a = await r.json();
+    all = all.concat(a);
+    if (a.length < 100) break;
+  }
+  return all;
+}
+
+/* Netlify's own bookkeeping, never anything the employee typed. */
+const SKIP_FIELD = /^(ip|user_agent|referrer|form_name|form_id|site_url|honeypot|bot-field|g-recaptcha-response|_[a-z]+)$/i;
+const prettyField = k => k.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim()
+  .replace(/^./, c => c.toUpperCase());
+
+/** Every submission for a site, grouped by which form it came from. */
+async function formGroups(siteId) {
+  const all = await netlifyAllSubmissions(siteId);
+  const byForm = new Map();
+  for (const s of all) {
+    const form = s.form_name || 'Unnamed form';
+    if (!byForm.has(form)) byForm.set(form, []);
+    const d = s.data || {};
+    const row = { _id: s.id, _when: s.created_at };
+    for (const [k, v] of Object.entries(d)) {
+      if (SKIP_FIELD.test(k)) continue;
+      if (v === null || v === undefined || v === '') continue;
+      row[k] = Array.isArray(v) ? v.join(', ') : String(v);
+    }
+    byForm.get(form).push(row);
+  }
+  return [...byForm.entries()].map(([name, rows]) => {
+    rows.sort((a, b) => new Date(b._when) - new Date(a._when));
+    // columns in the order they first appear, so the form's own order survives
+    const fields = [];
+    for (const r of rows) for (const k of Object.keys(r))
+      if (k[0] !== '_' && !fields.includes(k)) fields.push(k);
+    return { name, count: rows.length, fields, rows };
+  }).sort((a, b) => b.count - a.count);
+}
+
+/** Forms that look like a business card order, so the right tab opens by default. */
+const looksLikeCards = n => /card/i.test(n) && !/credit|gift/i.test(n);
+
+function toCsv(fields, rows) {
+  const q = v => {
+    const s = v === undefined || v === null ? '' : String(v);
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const head = ['Submitted', ...fields.map(prettyField)];
+  // the timestamp carries a comma of its own, so it needs quoting like any value
+  const body = rows.map(r => [
+    q(new Date(r._when).toLocaleString('en-US', { timeZone: 'America/Chicago' })),
+    ...fields.map(f => q(r[f]))
+  ].join(','));
+  // BOM so Excel opens accented characters correctly
+  return '﻿' + [head.map(q).join(','), ...body].join('\r\n') + '\r\n';
+}
+
 async function netlifyLeadsRange(siteId, period) {
   if (!NETLIFY_TOKEN) throw new Error('Netlify is not connected on the server yet.');
   const from = new Date(period.prevStart + 'T00:00:00Z').getTime();
@@ -1162,6 +1236,40 @@ http.createServer(async (req, res) => {
         return json(res, 200, { ok: true, nomination: rec });
       }
       return json(res, 200, { nominations: NOMS.list(500) });
+    }
+
+    /* Form exports. Admin only: these carry staff personal details. */
+    if (u.pathname === '/api/forms' || u.pathname === '/api/forms.csv') {
+      if (!isAdmin) return json(res, 403, { error: 'Not allowed.' });
+      const cid = String(u.searchParams.get('client') || '');
+      const c = CLIENTS.find(x => x.id === cid);
+      if (!c) return json(res, 404, { error: 'No client with that id.' });
+      if (!c.netlifySiteId) return json(res, 400, { error: `${c.name} has no Netlify site connected, so there are no form submissions to export.` });
+
+      let groups;
+      try { groups = await cached('f:' + c.id, () => formGroups(c.netlifySiteId), u.searchParams.has('refresh')); }
+      catch (e) { return json(res, 502, { error: e.message }); }
+
+      if (u.pathname === '/api/forms.csv') {
+        const want = String(u.searchParams.get('form') || '');
+        const g = groups.find(x => x.name === want);
+        if (!g) return json(res, 404, { error: 'No form by that name on this site.' });
+        const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        const name = `${slug(c.name)}-${slug(g.name)}-${ymd(new Date())}.csv`;
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${name}"`,
+          'Cache-Control': 'no-store'
+        });
+        return res.end(toCsv(g.fields, g.rows));
+      }
+
+      return json(res, 200, {
+        client: publicClient(c),
+        // the picker opens on the card form when there is one
+        suggested: (groups.find(g => looksLikeCards(g.name)) || groups[0] || {}).name || '',
+        forms: groups
+      });
     }
 
     if (u.pathname === '/api/clients') {
