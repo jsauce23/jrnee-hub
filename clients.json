@@ -59,10 +59,10 @@
     "legal": "Absolute Power Electrical Contractors",
     "domain": "absolute-pwr.com",
     "initials": "AP",
-    "status": "In build",
-    "ga4PropertyId": "",
-    "gscSiteUrl": "",
-    "netlifySiteId": "",
+    "status": "Live",
+    "ga4PropertyId": "345396811",
+    "gscSiteUrl": "sc-domain:absolute-pwr.com",
+    "netlifySiteId": "fb36de13-b386-4375-8af4-7f4190d250f8",
     "billing": {
       "monthly": 3500,
       "description": "Website maintenance / development"
