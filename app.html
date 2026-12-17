@@ -23,7 +23,7 @@
   --bg:#F6F8FC;--surface:#fff;--soft:#F2F5FB;--ink:#0A1224;--slate:#56637D;--muted:#8793AB;--line:#E3E8F2;
   --blue:#1257FF;--blue-soft:#EAF0FF;--good:#0E9F6E;--good-bg:#E7F7F0;--bad:#C2410C;--bad-bg:#FFF1E8;
   --warn:#9A6700;--warn-bg:#FFF6E3;--cyan:#06B6D4;--violet:#7C5CFF;--amber:#F59E0B;--green:#10B981;--rose:#FF4D8D;
-  --shadow:0 1px 2px rgba(10,18,36,.04),0 10px 28px -18px rgba(10,18,36,.22);
+  --shadow:0 1px 2px rgba(10,18,36,.035),0 2px 6px -2px rgba(10,18,36,.05),0 16px 36px -22px rgba(10,18,36,.24);
   --sans:'Plus Jakarta Sans',system-ui,-apple-system,Segoe UI,sans-serif;--mono:'JetBrains Mono',ui-monospace,monospace;
   color-scheme:light;
 }
@@ -71,7 +71,7 @@ main{padding:30px 0 70px}
 h1{font-size:clamp(25px,3.4vw,36px);font-weight:800;letter-spacing:-.04em;line-height:1.1}
 h2{font-size:18px;font-weight:800;letter-spacing:-.03em}
 .muted{color:var(--muted)}
-.card{background:var(--surface);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow)}
 .sec{margin-top:18px;padding:22px}
 .sec-h{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap}
 .sec-h p{font-size:13.5px;color:var(--muted)}
@@ -211,11 +211,15 @@ h2{font-size:18px;font-weight:800;letter-spacing:-.03em}
 }
 .kpis{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:22px}
 @media (min-width:900px){.kpis{grid-template-columns:repeat(4,1fr)}}
-.kpi{padding:18px;position:relative;overflow:hidden}
-.kpi::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--kc,var(--blue))}
-.kpi small{display:block;font-size:12.5px;font-weight:600;color:var(--slate)}
-.kpi .v{font-size:clamp(24px,3vw,32px);font-weight:800;letter-spacing:-.045em;margin-top:6px;font-variant-numeric:tabular-nums}
-.kpi .n{font-size:12.5px;color:var(--muted);margin-top:4px}
+/* Four cards wearing four coloured left-edge stripes made the row read as a
+   set of warnings. The colour stays, as a small mark beside the label, and
+   the number does the work instead. */
+.kpi{padding:19px 20px;position:relative;overflow:hidden}
+.kpi small{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--slate)}
+.kpi small::before{content:"";width:7px;height:7px;border-radius:50%;flex:none;
+  background:var(--kc,var(--blue));box-shadow:0 0 0 3px color-mix(in srgb,var(--kc,var(--blue)) 16%,transparent)}
+.kpi .v{font-size:clamp(25px,3vw,33px);font-weight:800;letter-spacing:-.045em;margin-top:9px;font-variant-numeric:tabular-nums}
+.kpi .n{font-size:12.5px;color:var(--muted);margin-top:5px}
 
 .chart{width:100%;height:auto;display:block}
 .chart .gl{stroke:var(--line);stroke-width:1}
@@ -532,8 +536,7 @@ body.editing .editable:focus{outline:2px solid var(--blue);background:var(--surf
 .dsec::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--sc,transparent)}
 
 .kpi .v{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
-.kpi{transition:transform .25s cubic-bezier(.2,.7,.3,1),box-shadow .25s}
-.kpi:hover{transform:translateY(-3px);box-shadow:0 20px 40px -26px color-mix(in srgb,var(--kc) 85%,transparent)}
+/* the .kpi hover lives once, in the dashboard block below */
 
 .doc .chart .lc{stroke:url(#strokeG);stroke-width:3;filter:drop-shadow(0 4px 10px color-mix(in srgb,var(--blue) 45%,transparent))}
 .doc .chart .draw{stroke-dasharray:2600;stroke-dashoffset:2600;animation:draw 1.5s .2s cubic-bezier(.2,.7,.3,1) forwards}
@@ -630,21 +633,36 @@ body.editing .editable:focus{outline:2px solid var(--blue);background:var(--surf
 .askbtn svg{stroke:#fff}
 @media (prefers-reduced-motion:reduce){.askbtn::before{animation:none}}
 
-/* ---------- dashboard, closer to the presentations ---------- */
-.hero{position:relative;overflow:hidden;border-radius:20px;padding:30px 26px;margin-bottom:16px;color:#fff;
-  background:linear-gradient(135deg,#070E1E 0%,#10224E 48%,#1B2F6B 100%);box-shadow:0 24px 50px -34px rgba(8,18,40,.9)}
-.hero::before{content:"";position:absolute;inset:0;pointer-events:none;
-  background:radial-gradient(ellipse 34% 60% at 12% 6%,rgba(34,211,238,.32),transparent 70%),
-             radial-gradient(ellipse 40% 70% at 90% 0%,rgba(167,139,250,.3),transparent 70%)}
-.hero::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;
-  background:linear-gradient(90deg,#22D3EE,#1257FF,#FBBF24,#34D399,#A78BFA,#FF4D8D)}
-.hero > *{position:relative}
-.hero .eyebrow{color:#9CC0FF}
+/* ---------- dashboard ----------------------------------------------------
+   The hero is the one place this screen is allowed to be loud, so it carries
+   the same field as the sign-in page: the same three-stop navy, the same two
+   soft blooms, the same masked grid. Everything below it stays quiet.
+   The six-colour stripe that used to run along the bottom edge is gone — it
+   belonged to no other surface in the product and dated the whole screen. */
+.hero{position:relative;overflow:hidden;border-radius:24px;padding:34px 30px;margin-bottom:18px;color:#fff;
+  background:
+    radial-gradient(74% 150% at 18% 10%,rgba(42,120,255,.50),transparent 62%),
+    radial-gradient(62% 135% at 86% 4%,rgba(124,92,255,.38),transparent 62%),
+    linear-gradient(168deg,#081433 0%,#0A1A40 42%,#0B1F52 100%);
+  box-shadow:0 1px 2px rgba(8,18,40,.3),0 28px 56px -34px rgba(8,18,40,.86)}
+.hero::after{content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;
+  background-image:
+    linear-gradient(rgba(255,255,255,.07) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(255,255,255,.07) 1px,transparent 1px);
+  background-size:56px 56px;
+  -webkit-mask-image:radial-gradient(74% 86% at 34% 26%,#000,transparent 76%);
+          mask-image:radial-gradient(74% 86% at 34% 26%,#000,transparent 76%)}
+.hero > *{position:relative;z-index:1}
+/* the sign-in page's pill, so the two screens open the same way */
+.hero .eyebrow{display:inline-block;padding:6px 12px;border-radius:999px;
+  background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.17);
+  color:#BBD0F7;font-size:10px}
 .hero h1{font-size:clamp(25px,4.2vw,36px);font-weight:800;letter-spacing:-.04em;margin-top:9px;line-height:1.14}
 .hero .stamp{font-family:var(--mono);font-size:11.5px;letter-spacing:.07em;color:#8FA9D0;margin-top:9px}
 .hwins{display:grid;grid-template-columns:repeat(3,1fr);gap:11px;margin-top:22px}
 @media (max-width:700px){.hwins{grid-template-columns:1fr}}
-.hwin{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:15px 16px}
+.hwin{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:16px;padding:16px 17px;
+  backdrop-filter:blur(2px)}
 .hwin b{display:block;font-size:27px;font-weight:800;letter-spacing:-.05em;color:#fff;
   text-shadow:0 0 26px color-mix(in srgb,var(--wc,#22D3EE) 70%,transparent)}
 .hwin span{display:block;font-size:13px;color:#B9CCE8;margin-top:3px;line-height:1.4}
@@ -654,8 +672,9 @@ body.editing .editable:focus{outline:2px solid var(--blue);background:var(--surf
 .sec.card{transition:box-shadow .3s}
 .rv2{opacity:0;transform:translateY(12px)}
 .rv2.in{opacity:1;transform:none;transition:opacity .55s cubic-bezier(.2,.7,.3,1),transform .55s cubic-bezier(.2,.7,.3,1)}
-.kpi{transition:transform .25s cubic-bezier(.2,.7,.3,1),box-shadow .25s}
-.kpi:hover{transform:translateY(-3px);box-shadow:0 20px 40px -26px color-mix(in srgb,var(--kc) 85%,transparent)}
+.kpi{transition:transform .25s cubic-bezier(.2,.7,.3,1),box-shadow .25s,border-color .25s}
+.kpi:hover{transform:translateY(-2px);border-color:color-mix(in srgb,var(--kc,var(--blue)) 34%,var(--line));
+  box-shadow:0 1px 2px rgba(10,18,36,.04),0 22px 42px -28px color-mix(in srgb,var(--kc,var(--blue)) 72%,transparent)}
 .sec .chart .lc{stroke:url(#dashG);stroke-width:3;filter:drop-shadow(0 4px 10px color-mix(in srgb,var(--blue) 40%,transparent))}
 .sec .chart .dr{stroke-dasharray:2600;stroke-dashoffset:2600;animation:draw 1.4s .15s cubic-bezier(.2,.7,.3,1) forwards}
 .sec .chart .tip2{fill:#A78BFA}
