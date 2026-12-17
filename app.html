@@ -1067,15 +1067,22 @@ function store(k, v){ try{ if (v === undefined) return localStorage.getItem(k); 
 /* The body of a lead, with a long one folded away.
    Cut on the last paragraph break or sentence end before the limit rather
    than mid-word, so the preview reads as writing and not as a truncation. */
-const LEAD_PREVIEW = 700;
+const LEAD_PREVIEW = 700, LEAD_LINES = 8;
 function leadBody(message){
-  const m = String(message == null ? '' : message).trim();
+  const m = String(message == null ? '' : message).replace(/\r\n?/g, '\n').trim();
   if (!m) return '';
-  if (m.length <= LEAD_PREVIEW) return `<p>${esc(m)}</p>`;
-  const head = m.slice(0, LEAD_PREVIEW);
-  const brk = Math.max(head.lastIndexOf('\n\n'), head.lastIndexOf('. '), head.lastIndexOf('\n'));
-  const preview = (brk > LEAD_PREVIEW * 0.5 ? head.slice(0, brk + 1) : head).trimEnd();
-  return `<p>${esc(preview)}…</p>
+  const rows = m.split('\n');
+  // Characters alone are not the whole story: a message typed one short
+  // phrase per line is under the character limit and still twenty rows deep,
+  // so cap both and fold on whichever runs out first.
+  if (m.length <= LEAD_PREVIEW && rows.length <= LEAD_LINES) return `<p>${esc(m)}</p>`;
+  let head = rows.slice(0, LEAD_LINES).join('\n');
+  if (head.length > LEAD_PREVIEW){
+    const cut = head.slice(0, LEAD_PREVIEW);
+    const brk = Math.max(cut.lastIndexOf('\n'), cut.lastIndexOf('. '));
+    head = brk > LEAD_PREVIEW * 0.5 ? cut.slice(0, brk + 1) : cut;
+  }
+  return `<p>${esc(head.trimEnd())}…</p>
     <details class="ltr"><summary>Read the whole message</summary><pre>${esc(m)}</pre></details>`;
 }
 
