@@ -65,7 +65,7 @@ function loadPairs(name) {
   const raw = (process.env[name] || '').trim();
   const map = {};
   if (!raw) return map;
-  raw.split(/[\n,]+/).forEach(p => {
+  raw.split(/[\n,]+|\s+(?=[\w-]+:)/).forEach(p => {
     const i = p.indexOf(':');
     if (i > 0) { const k = p.slice(0, i).trim(), v = p.slice(i + 1).trim(); if (k && v) map[k] = v; }
   });
@@ -94,7 +94,8 @@ function loadClientPasswords() {
   if (raw.startsWith('{')) {
     try { Object.assign(map, JSON.parse(raw)); } catch (e) { console.error('CLIENT_PASSWORDS is not valid JSON'); }
   } else {
-    raw.split(/[\n,]+/).forEach(pair => {
+    // commas or new lines separate entries; a space before "id:" also starts a new one (forgiving a missed comma)
+    raw.split(/[\n,]+|\s+(?=[\w-]+:)/).forEach(pair => {
       const i = pair.indexOf(':');
       if (i > 0) { const id = pair.slice(0, i).trim(), pw = pair.slice(i + 1).trim(); if (id && pw) map[id] = pw; }
     });
