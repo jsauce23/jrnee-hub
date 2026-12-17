@@ -260,13 +260,14 @@ td.pth{font-family:var(--mono);font-size:12px;word-break:break-all;color:var(--s
 .lead .lc{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--slate);margin-top:4px}
 .lead .lc a{color:var(--blue);font-weight:600}
 .lead p{font-size:14px;margin-top:8px;white-space:pre-wrap;word-break:break-word}
-.lead .ltr{margin-top:9px}
-.lead .ltr summary{cursor:pointer;font-size:12.5px;font-weight:700;color:var(--blue);
+/* the folded-away long message, in a dashboard lead and a report one alike */
+.lead .ltr,.lead2 .ltr{margin-top:9px}
+.lead .ltr summary,.lead2 .ltr summary{cursor:pointer;font-size:12.5px;font-weight:700;color:var(--blue);
   list-style:none;width:fit-content}
-.lead .ltr summary::-webkit-details-marker{display:none}
-.lead .ltr summary::after{content:" ↓"}
-.lead .ltr[open] summary::after{content:" ↑"}
-.lead .ltr pre{margin-top:8px;white-space:pre-wrap;word-break:break-word;font-family:var(--sans);
+.lead .ltr summary::-webkit-details-marker,.lead2 .ltr summary::-webkit-details-marker{display:none}
+.lead .ltr summary::after,.lead2 .ltr summary::after{content:" ↓"}
+.lead .ltr[open] summary::after,.lead2 .ltr[open] summary::after{content:" ↑"}
+.lead .ltr pre,.lead2 .ltr pre{margin-top:8px;white-space:pre-wrap;word-break:break-word;font-family:var(--sans);
   font-size:13px;line-height:1.55;color:var(--slate);background:var(--bg);
   border:1px solid var(--line);border-radius:10px;padding:11px 12px;max-height:260px;overflow:auto}
 .lead .lco{font-weight:600;color:var(--muted)}
@@ -1063,6 +1064,21 @@ function ago(iso){
 }
 function store(k, v){ try{ if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); }catch(e){ return null; } }
 
+/* The body of a lead, with a long one folded away.
+   Cut on the last paragraph break or sentence end before the limit rather
+   than mid-word, so the preview reads as writing and not as a truncation. */
+const LEAD_PREVIEW = 700;
+function leadBody(message){
+  const m = String(message == null ? '' : message).trim();
+  if (!m) return '';
+  if (m.length <= LEAD_PREVIEW) return `<p>${esc(m)}</p>`;
+  const head = m.slice(0, LEAD_PREVIEW);
+  const brk = Math.max(head.lastIndexOf('\n\n'), head.lastIndexOf('. '), head.lastIndexOf('\n'));
+  const preview = (brk > LEAD_PREVIEW * 0.5 ? head.slice(0, brk + 1) : head).trimEnd();
+  return `<p>${esc(preview)}…</p>
+    <details class="ltr"><summary>Read the whole message</summary><pre>${esc(m)}</pre></details>`;
+}
+
 /* change vs previous period */
 function delta(c, p){
   if (c == null || p == null) return '';
@@ -1747,9 +1763,15 @@ function animateDash(){
   const els = [...view.querySelectorAll('.rv2')];
   if (reduce) els.forEach(e => e.classList.add('in'));
   else {
+    // threshold must stay 0. A ratio asks for that share of the element's
+    // OWN area to be on screen, so a section taller than viewport/threshold
+    // can never satisfy it and stays at opacity 0 forever. One 47,000
+    // character form submission made the leads section tens of thousands of
+    // pixels tall and hid the whole thing. 0 fires on the first pixel, at
+    // any height; rootMargin still holds the reveal until it is properly in.
     const io = new IntersectionObserver(es => es.forEach(e => {
       if (e.isIntersecting){ e.target.classList.add('in'); io.unobserve(e.target); }
-    }), { threshold:.06, rootMargin:'0px 0px -30px' });
+    }), { threshold:0, rootMargin:'0px 0px -30px' });
     els.forEach(e => io.observe(e));
     setTimeout(() => els.slice(0, 6).forEach(e => e.classList.add('in')), 20);
   }
@@ -1886,12 +1908,16 @@ async function showReport(fresh){
 
   /* leads */
   const ldState = sectionState(er.leads, 'A lead source', 'Add this client\'s Netlify site ID or GoHighLevel location ID to <code>clients.json</code>.');
+  // Netlify hands back whatever was typed into the box, and people paste
+  // essays into a free case review. One of them ran to 47,000 characters and
+  // buried every other lead under a screen-and-a-half of scrolling. Show the
+  // opening and keep the rest a click away, so a list of six reads as six.
   let leads;
   if (ld){
     leads = ld.leads.length ? `<div class="leads">${ld.leads.map(x => `<div class="lead">
       <div class="lh"><b>${esc(x.name || 'No name given')}</b><span>${esc(ago(x.when))}${x.form ? ` · <span class="tag">${esc(x.form)}</span>` : ''}</span></div>
       <div class="lc">${x.phone ? `<a href="tel:${esc(x.phone)}">${esc(x.phone)}</a>` : ''}${x.email ? `<a href="mailto:${esc(x.email)}">${esc(x.email)}</a>` : ''}</div>
-      ${x.message ? `<p>${esc(x.message)}</p>` : ''}
+      ${leadBody(x.message)}
     </div>`).join('')}</div>` : '<div class="empty"><b>No form leads in this period</b>New submissions from the site will show up here.</div>';
   } else leads = ldState.html;
 
@@ -2260,8 +2286,10 @@ function animateDoc(){
   const rv = [...view.querySelectorAll('.rv')];
   if (reduce) rv.forEach(e=>e.classList.add('in'));
   else {
+    // 0, not a ratio — see the note in animateDash(). A long enquiry makes a
+    // chapter taller than the viewport/threshold ceiling, and it never shows.
     const io = new IntersectionObserver(es=>es.forEach(e=>{ if(e.isIntersecting){ e.target.classList.add('in'); io.unobserve(e.target); }}),
-      {threshold:.08, rootMargin:'0px 0px -40px'});
+      {threshold:0, rootMargin:'0px 0px -40px'});
     rv.forEach(e=>io.observe(e));
     setTimeout(()=>rv.slice(0,2).forEach(e=>e.classList.add('in')), 30);
   }
@@ -2400,7 +2428,7 @@ function docHtml(){
     ${items.length?items.slice(0,10).map(x=>`<div class="lead2">
       <div class="lh"><b>${esc(x.name||'No name given')}</b><span>${esc(fdt(x.when))}${x.form?` · ${esc(x.form)}`:''}</span></div>
       <div class="lc">${x.phone?`<a href="tel:${esc(x.phone)}">${esc(x.phone)}</a>`:''}${x.email?`<a href="mailto:${esc(x.email)}">${esc(x.email)}</a>`:''}</div>
-      ${x.message?`<p>${esc(x.message)}</p>`:''}</div>`).join(''):''}` : '';
+      ${leadBody(x.message)}</div>`).join(''):''}` : '';
 
   /* written sections */
   const groups = (c.groups||[]).map(g=>`<div class="grp" style="--c:${g.c}"><b>${esc(g.b)}</b>
