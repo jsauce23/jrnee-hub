@@ -22,11 +22,43 @@ const path = require('path');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const SUB_DIR = path.join(DATA_DIR, 'push');
 
-const VAPID_PUBLIC  = process.env.VAPID_PUBLIC || '';
-const VAPID_PRIVATE = process.env.VAPID_PRIVATE || '';
+/* VAPID keys identify this server to the push services. They are not a
+   shared secret with anyone, so there is no reason to make a person carry
+   one around: if the environment has no pair, the server mints one on first
+   boot and keeps it on the Render disk beside everything else.
+   Env wins when set, so an existing install is untouched. Losing the disk
+   means a new pair, and every device has to subscribe again — which is why
+   this writes to DATA_DIR and not to a temp folder. */
+function loadOrMintKeys() {
+  if (process.env.VAPID_PUBLIC && process.env.VAPID_PRIVATE) {
+    return { publicKey: process.env.VAPID_PUBLIC, privateKey: process.env.VAPID_PRIVATE, from: 'env' };
+  }
+  const file = path.join(DATA_DIR, 'vapid.json');
+  try {
+    const k = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (k.publicKey && k.privateKey) return { ...k, from: 'disk' };
+  } catch (e) { /* not there yet */ }
+  try {
+    const k = generateKeys();
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(file + '.tmp', JSON.stringify(k, null, 2), { mode: 0o600 });
+    fs.renameSync(file + '.tmp', file);
+    console.log('VAPID keys minted and saved to', file);
+    return { ...k, from: 'minted' };
+  } catch (e) {
+    console.error('VAPID could not be set up:', e.message, '— push is off until this is fixed');
+    return { publicKey: '', privateKey: '', from: 'none' };
+  }
+}
+
+const KEYS = loadOrMintKeys();
+const VAPID_PUBLIC  = KEYS.publicKey;
+const VAPID_PRIVATE = KEYS.privateKey;
 const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'https://jrnee.ai';
 
-const b64u = b => Buffer.from(b).toString('base64url');
+// A declaration, not a const: key minting runs while this module is still
+// loading, and a const here would still be in its dead zone when called.
+function b64u(b) { return Buffer.from(b).toString('base64url'); }
 
 /* ---------------- subscriptions on disk ---------------- */
 const subId = sub => crypto.createHash('sha256').update(sub.endpoint).digest('hex').slice(0, 24);
