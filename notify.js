@@ -120,12 +120,22 @@ async function pushAll() {
   return { sent, gone, total: subs.length };
 }
 
-async function sms(text) {
+// `to` defaults to Joel's own number so every existing caller behaves as it
+// did. Client alerts pass a destination, and a missing one is an error rather
+// than a quiet fallback — texting the wrong person is worse than not texting.
+function twilioReady() {
+  const e = process.env;
+  return !!(e.TWILIO_SID && e.TWILIO_TOKEN && e.TWILIO_FROM);
+}
+
+async function sms(text, to) {
   const { TWILIO_SID, TWILIO_TOKEN, TWILIO_FROM, ALERT_SMS_TO } = process.env;
-  if (!TWILIO_SID || !TWILIO_TOKEN || !TWILIO_FROM || !ALERT_SMS_TO) {
+  const dest = to || ALERT_SMS_TO;
+  if (!TWILIO_SID || !TWILIO_TOKEN || !TWILIO_FROM || !dest) {
+    if (to) throw new Error('Twilio not configured');
     return { sent: 0, skipped: 'Twilio not configured' };
   }
-  const body = new URLSearchParams({ To: ALERT_SMS_TO, From: TWILIO_FROM, Body: text.slice(0, 600) });
+  const body = new URLSearchParams({ To: dest, From: TWILIO_FROM, Body: text.slice(0, 600) });
   const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${TWILIO_SID}/Messages.json`, {
     method: 'POST',
     headers: {
@@ -172,5 +182,5 @@ if (require.main === module && process.argv[2] === 'keys') {
   console.log('VAPID_PRIVATE=' + k.privateKey);
 }
 
-module.exports = { saveSub, listSubs, dropSub, pushAll, sms, announce, leadText,
+module.exports = { saveSub, listSubs, dropSub, pushAll, sms, twilioReady, announce, leadText,
                    generateKeys, vapidHeader, publicKey: () => VAPID_PUBLIC };

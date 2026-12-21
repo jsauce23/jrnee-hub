@@ -42,6 +42,7 @@ const LEADS = require('./leads.js');
 const NOMS = require('./nominations.js');
 const DEALS = require('./commissions.js');
 const NOTIFY = require('./notify.js');
+const ALERTS = require('./alerts.js');
 
 // jrnee.ai is a static site on a different origin, so its forms post here.
 const ASSETS = {
@@ -902,6 +903,77 @@ function headers(res) {
   res.setHeader('Cache-Control', 'no-store');
 }
 const send = (res, code, type, body) => { res.writeHead(code, { 'Content-Type': type }); res.end(body); };
+/* ---------------- Netlify outgoing webhooks ----------------
+   Netlify signs each call with a JWS: an HS256 JWT in X-Webhook-Signature
+   whose payload carries a sha256 of the body. Checking the signature alone
+   would let anyone replay one captured call forever, so the body hash is
+   checked too — that is what ties the signature to this particular lead. */
+const NETLIFY_HOOK_SECRET = process.env.NETLIFY_HOOK_SECRET || '';
+
+function verifyNetlifyHook(header, rawBody) {
+  try {
+    if (!header || !NETLIFY_HOOK_SECRET) return false;
+    const [h, p, s] = String(header).split('.');
+    if (!h || !p || !s) return false;
+    const expect = crypto.createHmac('sha256', NETLIFY_HOOK_SECRET).update(h + '.' + p).digest('base64url');
+    const a = Buffer.from(s), b = Buffer.from(expect);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+    const claims = JSON.parse(Buffer.from(p, 'base64url').toString('utf8'));
+    if (claims.iss && claims.iss !== 'netlify') return false;
+    if (claims.sha256) {
+      const got = crypto.createHash('sha256').update(rawBody).digest('hex');
+      if (got !== String(claims.sha256).toLowerCase()) return false;
+    }
+    return true;
+  } catch (e) { console.error('HOOK verify threw', e.message); return false; }
+}
+
+// A submission payload puts the typed fields under `data`, with names that
+// vary site to site. Same shape the dashboard already builds for a lead.
+function leadFromNetlifyHook(body) {
+  const d = body.data || body || {};
+  const pick = (...keys) => { for (const k of keys) if (d[k]) return String(d[k]).trim(); return ''; };
+  return {
+    id: body.id || null,
+    name: pick('name', 'full_name', 'fullname', 'first_name') || body.name || '',
+    email: pick('email', 'email_address') || body.email || '',
+    phone: pick('phone', 'telephone', 'phone_number', 'tel'),
+    message: pick('message', 'comments', 'details', 'description', 'how_can_we_help', 'summary'),
+    form: body.form_name || '',
+    when: body.created_at || new Date().toISOString()
+  };
+}
+
+/* Twilio signs an inbound webhook with HMAC-SHA1 over the full URL followed
+   by every POST field, sorted by name. PUBLIC_URL has to match what is typed
+   into the Twilio console exactly, or the signature will never agree. */
+const PUBLIC_URL = (process.env.PUBLIC_URL || 'https://reports.jrnee.ai').replace(/\/$/, '');
+function verifyTwilioHook(req, raw) {
+  try {
+    const token = process.env.TWILIO_TOKEN;
+    const given = req.headers['x-twilio-signature'];
+    if (!token || !given) return false;
+    const p = new URLSearchParams(raw);
+    const keys = [...new Set([...p.keys()])].sort();
+    let data = PUBLIC_URL + req.url;
+    for (const k of keys) data += k + p.get(k);
+    const expect = crypto.createHmac('sha1', token).update(Buffer.from(data, 'utf8')).digest('base64');
+    const a = Buffer.from(String(given)), b = Buffer.from(expect);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch (e) { console.error('TWILIO verify threw', e.message); return false; }
+}
+
+// A burst of hook calls for one client is either a form flood or a replay.
+// Either way it should not be allowed to send unbounded texts.
+const hookHits = new Map();
+function hookAllowed(cid, perHour = 30) {
+  const now = Date.now();
+  const hits = (hookHits.get(cid) || []).filter(t => now - t < 3600e3);
+  if (hits.length >= perHour) { hookHits.set(cid, hits); return false; }
+  hits.push(now); hookHits.set(cid, hits);
+  return true;
+}
+
 const html = (res, code, body) => send(res, code, 'text/html; charset=utf-8', body);
 const json = (res, code, obj) => send(res, code, 'application/json', JSON.stringify(obj));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -1063,6 +1135,61 @@ http.createServer(async (req, res) => {
       return res.end();
     }
 
+    /* ---- Netlify tells us a form was submitted ---------------------------
+       Unauthenticated by necessity — Netlify has no session with us — so the
+       JWS signature is the whole of the security here, and an unsigned or
+       badly signed call is dropped without a word. Every accepted call can
+       spend money on SMS, so it is also rate limited per client, on top of
+       the daily cap inside alerts.js.
+       Set the same secret as NETLIFY_HOOK_SECRET in Render and as the JWS
+       secret on each site's outgoing webhook. */
+    if (u.pathname.startsWith('/api/hook/netlify/') && req.method === 'POST') {
+      const cid = u.pathname.slice('/api/hook/netlify/'.length);
+      const c = CLIENTS.find(x => x.id === cid);
+      const raw = await readBody(req, 200000);
+      if (!c) { console.error('HOOK unknown client', cid); return json(res, 404, { error: 'Unknown.' }); }
+      if (!hookAllowed(cid)) { console.error('HOOK rate limited', cid); return json(res, 429, { error: 'Slow down.' }); }
+      if (!NETLIFY_HOOK_SECRET) { console.error('HOOK arrived but NETLIFY_HOOK_SECRET is not set'); return json(res, 503, { error: 'Not configured.' }); }
+      if (!verifyNetlifyHook(req.headers['x-webhook-signature'], raw)) {
+        console.error('HOOK bad signature for', cid);
+        return json(res, 401, { error: 'Bad signature.' });
+      }
+      let lead;
+      try { lead = leadFromNetlifyHook(JSON.parse(raw)); }
+      catch (e) { console.error('HOOK unreadable body', e.message); return json(res, 400, { error: 'Bad body.' }); }
+
+      // Answer Netlify immediately. A slow Twilio call must not make Netlify
+      // think the hook failed and retry it, which would text people twice.
+      json(res, 200, { ok: true });
+      ALERTS.notifyNewLead(c, lead, (text, to) => NOTIFY.sms(text, to))
+        .then(r => console.log('ALERT', cid, JSON.stringify(r)))
+        .catch(e => console.error('ALERT threw', cid, e.message));
+      return;
+    }
+
+    /* ---- somebody replied to one of our texts ---------------------------
+       Twilio already stops delivering to a number that replies STOP, so this
+       changes nothing about what the carrier does. It records the opt-out on
+       our side so the client's own screen explains why that number is quiet,
+       instead of looking like the feature is broken. */
+    if (u.pathname === '/api/hook/twilio' && req.method === 'POST') {
+      const raw = await readBody(req, 20000);
+      if (!verifyTwilioHook(req, raw)) { console.error('TWILIO hook bad signature'); return json(res, 401, { error: 'Bad signature.' }); }
+      const p = new URLSearchParams(raw);
+      const from = ALERTS.toE164(p.get('From'));
+      const word = String(p.get('Body') || '').trim().toUpperCase();
+      if (from) {
+        if (/^(STOP|STOPALL|UNSUBSCRIBE|CANCEL|END|QUIT)$/.test(word)) {
+          console.log('TWILIO opt-out', ALERTS.mask(from), 'rows:', ALERTS.markStopped(from, true));
+        } else if (/^(START|UNSTOP|YES)$/.test(word)) {
+          console.log('TWILIO opt-in', ALERTS.mask(from), 'rows:', ALERTS.markStopped(from, false));
+        }
+      }
+      // Twilio sends its own compliance reply; ours would be a second text.
+      res.writeHead(204, { 'Content-Type': 'text/xml' });
+      return res.end();
+    }
+
     if (u.pathname === '/login' && req.method === 'POST') {
       const a = attempts(ip);
       if (a.n >= 10) return html(res, 429, loginPage('Too many attempts. Try again in 15 minutes.'));
@@ -1183,6 +1310,63 @@ http.createServer(async (req, res) => {
     if (isRep) {
       if (u.pathname.startsWith('/api/')) return json(res, 403, { error: 'Not allowed.' });
       return send(res, 404, 'text/plain', 'Not found');
+    }
+
+    /* ---- text alerts, owned by the client ------------------------------
+       Every route here acts on the signed-in client's own file and nowhere
+       else: an admin viewing a client's dashboard reads but does not change,
+       because the opt-in has to be the client's own act for the carrier
+       registration to mean anything. */
+    if (u.pathname === '/api/alerts' && req.method === 'GET') {
+      const cid = isAdmin ? (u.searchParams.get('client') || '') : ownId;
+      if (!cid || !CLIENTS.some(c => c.id === cid)) return json(res, 400, { error: 'No client.' });
+      return json(res, 200, ALERTS.publicState(cid, NOTIFY.twilioReady()));
+    }
+
+    if (u.pathname === '/api/alerts/add' && req.method === 'POST') {
+      if (!ownId) return json(res, 403, { error: 'Sign in as the client to add a number.' });
+      if (!NOTIFY.twilioReady()) return json(res, 503, { error: 'Text alerts are not switched on yet.' });
+      const b = JSON.parse(await readBody(req) || '{}');
+      const phone = ALERTS.toE164(b.phone);
+      if (!phone) return json(res, 400, { error: 'That does not look like a mobile number.' });
+      if (!ALERTS.maySendCode(phone)) return json(res, 429, { error: 'Too many codes for that number. Try again in an hour.' });
+
+      const added = ALERTS.addRecipient(ownId, phone, b.label);
+      if (added.error) return json(res, 400, { error: added.error });
+      const code = ALERTS.startVerify(ownId, phone);
+      try {
+        await NOTIFY.sms(`${code} is your code to turn on JRNEE lead alerts. Reply STOP to opt out.`, phone);
+        ALERTS.noteCodeSent(phone);
+      } catch (e) {
+        ALERTS.removeRecipient(ownId, added.recipient.id);   // do not leave a dead row behind
+        console.error('ALERT code send failed', e.message);
+        return json(res, 502, { error: 'Could not text that number. Check it and try again.' });
+      }
+      return json(res, 200, { ok: true, id: added.recipient.id, masked: ALERTS.mask(phone) });
+    }
+
+    if (u.pathname === '/api/alerts/verify' && req.method === 'POST') {
+      if (!ownId) return json(res, 403, { error: 'Not allowed.' });
+      const b = JSON.parse(await readBody(req) || '{}');
+      const phone = ALERTS.toE164(b.phone);
+      if (!phone) return json(res, 400, { error: 'No number.' });
+      const r = ALERTS.checkCode(ownId, phone, b.code);
+      if (!r.ok) return json(res, 400, { error: r.reason });
+      ALERTS.markVerified(ownId, phone);
+      return json(res, 200, { ok: true });
+    }
+
+    if (u.pathname === '/api/alerts/remove' && req.method === 'POST') {
+      if (!ownId) return json(res, 403, { error: 'Not allowed.' });
+      const b = JSON.parse(await readBody(req) || '{}');
+      return json(res, 200, { ok: ALERTS.removeRecipient(ownId, String(b.id || '')) });
+    }
+
+    if (u.pathname === '/api/alerts/toggle' && req.method === 'POST') {
+      if (!ownId) return json(res, 403, { error: 'Not allowed.' });
+      const b = JSON.parse(await readBody(req) || '{}');
+      ALERTS.setEnabled(ownId, !!b.on);
+      return json(res, 200, ALERTS.publicState(ownId, NOTIFY.twilioReady()));
     }
 
     if (u.pathname === '/api/push/key') {
