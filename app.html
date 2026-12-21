@@ -264,37 +264,32 @@ td.pth{font-family:var(--mono);font-size:12px;word-break:break-all;color:var(--s
 .lead .lc{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--slate);margin-top:4px}
 .lead .lc a{color:var(--blue);font-weight:600}
 .lead p{font-size:14px;margin-top:8px;white-space:pre-wrap;word-break:break-word}
-/* ---- text alerts card ---- */
-.arows{display:grid;gap:9px;margin-bottom:16px}
-.arow{display:flex;align-items:center;justify-content:space-between;gap:12px;
-  background:var(--soft);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
-.arow b{font-size:14px}
-.amask{font-family:var(--mono);font-size:12.5px;color:var(--slate);margin-left:9px}
-.atag{display:inline-block;margin-left:9px;padding:3px 9px;border-radius:999px;
-  font-size:10.5px;font-weight:700;letter-spacing:.04em;vertical-align:1px}
-.atag.ok{background:var(--good-bg);color:var(--good)}
-.atag.wait{background:var(--warn-bg);color:var(--warn)}
-.atag.stop{background:var(--bad-bg);color:var(--bad)}
-.aform{display:flex;gap:9px;flex-wrap:wrap}
-.ain{flex:1 1 170px;min-width:0;background:var(--surface);border:1px solid var(--line);
-  border-radius:13px;padding:12px 14px;font:inherit;font-size:15px;color:var(--ink)}
-.ain:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 4px var(--blue-soft)}
-.ain.code{flex:0 0 150px;font-family:var(--mono);letter-spacing:.22em}
+/* ---- lead alerts card ---- */
+.pushrow{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.pushstate{display:flex;align-items:center;gap:10px;min-width:0}
+.pushstate b{font-size:15px}
+.pushstate span:last-child{font-size:13.5px;color:var(--slate)}
+.pushstate .dot{width:9px;height:9px;border-radius:50%;flex:none;background:var(--muted)}
+.pushstate .dot.on{background:var(--good);box-shadow:0 0 0 4px color-mix(in srgb,var(--good) 18%,transparent)}
+.pushacts{display:flex;gap:9px;flex-wrap:wrap}
 .abtn{flex:0 0 auto;background:var(--blue);color:#fff;border:0;border-radius:13px;
   padding:12px 18px;font-weight:700;font-size:14.5px;
   box-shadow:0 10px 22px -12px color-mix(in srgb,var(--blue) 90%,transparent)}
 .abtn:disabled{opacity:.55}
 .abtn.ghost{background:transparent;color:var(--slate);border:1px solid var(--line);
-  box-shadow:none;padding:8px 13px;font-size:13px}
+  box-shadow:none}
 .abtn.ghost:hover{color:var(--ink);border-color:var(--slate)}
-.aconsent{margin-top:12px;font-size:11.5px;line-height:1.5;color:var(--muted);max-width:62ch}
+.pushsteps{background:var(--soft);border:1px solid var(--line);border-radius:16px;padding:17px 19px}
+.pushsteps b{font-size:14.5px}
+.pushsteps ol{margin:10px 0 0 18px;display:grid;gap:6px;font-size:14px;color:var(--slate)}
+.pushnote{margin-top:11px;font-size:13.5px;font-weight:600;color:var(--good)}
+.pushnote.bad{color:var(--bad)}
+.pushnote:empty{display:none}
 .amuted{margin-top:10px;font-size:13px;color:var(--slate)}
-.amsg{margin-top:11px;font-size:13.5px;font-weight:600;color:var(--good)}
-.amsg.bad{color:var(--bad)}
 @media (max-width:620px){
-  .aform{flex-direction:column}
-  .ain,.abtn,.ain.code{flex:1 1 auto;width:100%}
-  .arow{flex-direction:column;align-items:flex-start;gap:9px}
+  .pushrow{flex-direction:column;align-items:stretch}
+  .pushacts{flex-direction:column}
+  .abtn{width:100%}
 }
 
 /* the folded-away long message, in a dashboard lead and a report one alike */
@@ -1788,13 +1783,12 @@ function liveExplain(key, ga, gs, ld, n, allTime){
 
 
 /* the closing summary — rebuilt from live figures every time the page loads */
-/* ---- text me when a lead comes in -------------------------------------
-   Only the client sees this. An admin looking at a client's dashboard would
-   otherwise be able to opt somebody else's staff into text messages, and the
-   opt-in has to be the person's own act — that is the whole basis of the
-   carrier registration and of it being fair to the person carrying the phone.
-   The card renders empty and fills itself in from /api/alerts, so a dashboard
-   never waits on it. */
+/* ---- tell me when a lead comes in -------------------------------------
+   Only the client sees this, and only on a device that could actually
+   receive a notification. Turning it on IS the opt-in: nothing is stored
+   about anybody until they tap the button and the browser grants
+   permission, and an admin cannot switch it on for them.
+   The card renders empty and fills itself in, so the dashboard never waits. */
 function alertsCard(){
   if (!IS_CLIENT) return '';
   return `<section class="sec card rv2" id="alertcard" hidden></section>`;
@@ -1809,94 +1803,53 @@ async function paintAlerts(){
     if (!r.ok) return;
     s = await r.json();
   } catch (e) { return; }
-  // Until Twilio is connected there is nothing a client could successfully do
-  // here, and a dead switch is worse than no switch. The card appears by
-  // itself the moment the credentials land in Render.
+  // No VAPID key on the server means there is nothing a tap could achieve.
   if (!s.ready) { host.hidden = true; return; }
   host.hidden = false;
 
-  const rows = (s.recipients || []).map(r => `
-    <div class="arow">
-      <div>
-        <b>${esc(r.label || 'Mobile')}</b>
-        <span class="amask">${esc(r.masked)}</span>
-        ${r.stopped ? '<span class="atag stop">Replied STOP</span>'
-          : r.verified ? '<span class="atag ok">On</span>'
-          : '<span class="atag wait">Not confirmed</span>'}
-      </div>
-      <button class="abtn ghost" data-remove="${esc(r.id)}">Remove</button>
-    </div>`).join('');
-
-  const full = (s.recipients || []).length >= s.max;
+  const on = s.devices > 0;
+  // iOS only permits this from an installed app, so on a plain Safari tab
+  // say what to do instead of offering a button that cannot work.
+  const iosBlocked = PUSH.ios && !PUSH.standalone;
 
   host.innerHTML = `
-    <div class="sec-h"><h2>Text me when a lead comes in</h2>
-      <p>We'll text the moment someone sends the form on your website.</p></div>
-    ${`
-      ${rows ? `<div class="arows">${rows}</div>` : ''}
-      ${full ? `<p class="amuted">That's the maximum of ${s.max} numbers. Remove one to add another.</p>` : `
-        <form class="aform" id="aform" autocomplete="off">
-          <input class="ain" name="label" placeholder="Whose phone (e.g. Front desk)" maxlength="40">
-          <input class="ain" name="phone" placeholder="Mobile number" inputmode="tel" required>
-          <button class="abtn" type="submit">Send me a code</button>
-        </form>
-        <p class="aconsent">By adding a number you agree to receive text messages from JRNEE Technologies
-          about leads from your website. Message and data rates may apply. Message frequency varies.
-          Reply STOP to stop, HELP for help.</p>`}
-      <div class="amsg" id="amsg"></div>`}`;
+    <div class="sec-h"><h2>Tell me when a lead comes in</h2>
+      <p>Your phone buzzes the moment someone sends the form on your website.</p></div>
+    ${!PUSH.supported ? `<div class="empty"><b>This browser can't do notifications</b>Open the hub in Safari on iPhone, or Chrome on Android or a computer.</div>`
+    : iosBlocked ? `<div class="pushsteps">
+        <b>Two taps to set this up on your iPhone</b>
+        <ol><li>Tap the Share button at the bottom of Safari.</li>
+            <li>Choose <b>Add to Home Screen</b>, then open the hub from that new icon and come back here.</li></ol>
+        <p class="amuted">Apple only lets a website send notifications once it has been added to the Home Screen.</p>
+      </div>`
+    : `<div class="pushrow">
+        <div class="pushstate"><span class="dot ${on?'on':''}"></span>
+          <b>${on ? 'On' : 'Off'}</b>
+          <span>${on ? `${s.devices} device${s.devices>1?'s':''} will be notified` : 'No device set up yet'}</span>
+        </div>
+        <div class="pushacts">
+          <button class="abtn" type="button" id="pushOnC">${on ? 'Add this device' : 'Turn on notifications'}</button>
+          ${on ? `<button class="abtn ghost" type="button" id="pushOffC">Turn off</button>` : ''}
+        </div>
+      </div>
+      <p class="pushnote" id="pushNote"></p>
+      ${!s.hooked ? `<p class="amuted">JRNEE is still connecting your website to the hub, so alerts may not arrive yet.</p>` : ''}`}`;
 
-  const msg = (t, bad) => { const m = host.querySelector('#amsg'); if (m){ m.textContent = t; m.className = 'amsg' + (bad ? ' bad' : ''); } };
+  const onBtn = host.querySelector('#pushOnC');
+  if (onBtn) onBtn.onclick = async () => { await enablePush(onBtn); paintAlerts(); };
 
-  host.querySelectorAll('[data-remove]').forEach(b => b.onclick = async () => {
-    b.disabled = true;
-    await fetch('/api/alerts/remove', { method:'POST', credentials:'same-origin',
-      headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id: b.dataset.remove }) });
-    paintAlerts();
-  });
-
-  const form = host.querySelector('#aform');
-  if (form) form.onsubmit = async e => {
-    e.preventDefault();
-    const btn = form.querySelector('button');
-    const phone = form.phone.value, label = form.label.value;
-    btn.disabled = true; btn.textContent = 'Texting…';
-    let r, d;
+  const offBtn = host.querySelector('#pushOffC');
+  if (offBtn) offBtn.onclick = async () => {
+    offBtn.disabled = true;
+    let endpoint = null;
+    // Unsubscribe this browser as well, or it keeps a dead endpoint around.
     try {
-      r = await fetch('/api/alerts/add', { method:'POST', credentials:'same-origin',
-        headers:{'Content-Type':'application/json'}, body: JSON.stringify({ phone, label }) });
-      d = await r.json();
-    } catch (err) { d = { error: 'Could not reach the hub. Try again.' }; }
-    btn.disabled = false; btn.textContent = 'Send me a code';
-    if (!r || !r.ok) return msg(d.error || 'That did not work.', true);
-    askForCode(host, phone, d.masked, msg);
-  };
-}
-
-// The code step replaces the form rather than sitting beside it, so there is
-// only ever one thing to do on this card at a time.
-function askForCode(host, phone, masked, msg){
-  const form = host.querySelector('#aform');
-  if (!form) return;
-  form.outerHTML = `
-    <form class="aform" id="acode" autocomplete="off">
-      <input class="ain code" name="code" placeholder="6-digit code" inputmode="numeric"
-             maxlength="6" pattern="[0-9]{6}" required autofocus>
-      <button class="abtn" type="submit">Confirm</button>
-    </form>
-    <p class="amuted">We sent a code to ${esc(masked || 'your phone')}.</p>`;
-  const cf = host.querySelector('#acode');
-  cf.onsubmit = async e => {
-    e.preventDefault();
-    const btn = cf.querySelector('button');
-    btn.disabled = true; btn.textContent = 'Checking…';
-    let r, d;
-    try {
-      r = await fetch('/api/alerts/verify', { method:'POST', credentials:'same-origin',
-        headers:{'Content-Type':'application/json'}, body: JSON.stringify({ phone, code: cf.code.value }) });
-      d = await r.json();
-    } catch (err) { d = { error: 'Could not reach the hub.' }; }
-    btn.disabled = false; btn.textContent = 'Confirm';
-    if (!r || !r.ok) return msg(d.error || 'That code did not work.', true);
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) { endpoint = sub.endpoint; await sub.unsubscribe(); }
+    } catch (e) { /* server side is what matters */ }
+    await fetch('/api/alerts/off', { method:'POST', credentials:'same-origin',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({ endpoint }) });
     paintAlerts();
   };
 }

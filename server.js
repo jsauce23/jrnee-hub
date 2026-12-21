@@ -42,7 +42,6 @@ const LEADS = require('./leads.js');
 const NOMS = require('./nominations.js');
 const DEALS = require('./commissions.js');
 const NOTIFY = require('./notify.js');
-const ALERTS = require('./alerts.js');
 
 // jrnee.ai is a static site on a different origin, so its forms post here.
 const ASSETS = {
@@ -944,25 +943,6 @@ function leadFromNetlifyHook(body) {
   };
 }
 
-/* Twilio signs an inbound webhook with HMAC-SHA1 over the full URL followed
-   by every POST field, sorted by name. PUBLIC_URL has to match what is typed
-   into the Twilio console exactly, or the signature will never agree. */
-const PUBLIC_URL = (process.env.PUBLIC_URL || 'https://reports.jrnee.ai').replace(/\/$/, '');
-function verifyTwilioHook(req, raw) {
-  try {
-    const token = process.env.TWILIO_TOKEN;
-    const given = req.headers['x-twilio-signature'];
-    if (!token || !given) return false;
-    const p = new URLSearchParams(raw);
-    const keys = [...new Set([...p.keys()])].sort();
-    let data = PUBLIC_URL + req.url;
-    for (const k of keys) data += k + p.get(k);
-    const expect = crypto.createHmac('sha1', token).update(Buffer.from(data, 'utf8')).digest('base64');
-    const a = Buffer.from(String(given)), b = Buffer.from(expect);
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
-  } catch (e) { console.error('TWILIO verify threw', e.message); return false; }
-}
-
 // A burst of hook calls for one client is either a form flood or a replay.
 // Either way it should not be allowed to send unbounded texts.
 const hookHits = new Map();
@@ -1138,9 +1118,9 @@ http.createServer(async (req, res) => {
     /* ---- Netlify tells us a form was submitted ---------------------------
        Unauthenticated by necessity — Netlify has no session with us — so the
        JWS signature is the whole of the security here, and an unsigned or
-       badly signed call is dropped without a word. Every accepted call can
-       spend money on SMS, so it is also rate limited per client, on top of
-       the daily cap inside alerts.js.
+       badly signed call is dropped without a word. It is rate limited per
+       client too, so a form flood or a replayed call cannot turn into a
+       stream of notifications on somebody's phone.
        Set the same secret as NETLIFY_HOOK_SECRET in Render and as the JWS
        secret on each site's outgoing webhook. */
     if (u.pathname.startsWith('/api/hook/netlify/') && req.method === 'POST') {
@@ -1158,36 +1138,13 @@ http.createServer(async (req, res) => {
       try { lead = leadFromNetlifyHook(JSON.parse(raw)); }
       catch (e) { console.error('HOOK unreadable body', e.message); return json(res, 400, { error: 'Bad body.' }); }
 
-      // Answer Netlify immediately. A slow Twilio call must not make Netlify
-      // think the hook failed and retry it, which would text people twice.
+      // Answer Netlify immediately. A slow push round trip must not make
+      // Netlify think the hook failed and retry it, which would notify twice.
       json(res, 200, { ok: true });
-      ALERTS.notifyNewLead(c, lead, (text, to) => NOTIFY.sms(text, to))
-        .then(r => console.log('ALERT', cid, JSON.stringify(r)))
+      NOTIFY.pushAll(cid)
+        .then(r => console.log('ALERT', cid, lead.name || '(no name)', JSON.stringify(r)))
         .catch(e => console.error('ALERT threw', cid, e.message));
       return;
-    }
-
-    /* ---- somebody replied to one of our texts ---------------------------
-       Twilio already stops delivering to a number that replies STOP, so this
-       changes nothing about what the carrier does. It records the opt-out on
-       our side so the client's own screen explains why that number is quiet,
-       instead of looking like the feature is broken. */
-    if (u.pathname === '/api/hook/twilio' && req.method === 'POST') {
-      const raw = await readBody(req, 20000);
-      if (!verifyTwilioHook(req, raw)) { console.error('TWILIO hook bad signature'); return json(res, 401, { error: 'Bad signature.' }); }
-      const p = new URLSearchParams(raw);
-      const from = ALERTS.toE164(p.get('From'));
-      const word = String(p.get('Body') || '').trim().toUpperCase();
-      if (from) {
-        if (/^(STOP|STOPALL|UNSUBSCRIBE|CANCEL|END|QUIT)$/.test(word)) {
-          console.log('TWILIO opt-out', ALERTS.mask(from), 'rows:', ALERTS.markStopped(from, true));
-        } else if (/^(START|UNSTOP|YES)$/.test(word)) {
-          console.log('TWILIO opt-in', ALERTS.mask(from), 'rows:', ALERTS.markStopped(from, false));
-        }
-      }
-      // Twilio sends its own compliance reply; ours would be a second text.
-      res.writeHead(204, { 'Content-Type': 'text/xml' });
-      return res.end();
     }
 
     if (u.pathname === '/login' && req.method === 'POST') {
@@ -1312,61 +1269,43 @@ http.createServer(async (req, res) => {
       return send(res, 404, 'text/plain', 'Not found');
     }
 
-    /* ---- text alerts, owned by the client ------------------------------
-       Every route here acts on the signed-in client's own file and nowhere
-       else: an admin viewing a client's dashboard reads but does not change,
-       because the opt-in has to be the client's own act for the carrier
-       registration to mean anything. */
+    /* ---- lead alerts, owned by the client ------------------------------
+       A subscription IS the opt-in: it exists only because somebody tapped
+       the button on their own device and granted the browser permission.
+       There is nothing for an admin to switch on for them, and nothing for
+       us to store about them beyond the endpoint their browser handed us. */
     if (u.pathname === '/api/alerts' && req.method === 'GET') {
       const cid = isAdmin ? (u.searchParams.get('client') || '') : ownId;
       if (!cid || !CLIENTS.some(c => c.id === cid)) return json(res, 400, { error: 'No client.' });
-      return json(res, 200, ALERTS.publicState(cid, NOTIFY.twilioReady()));
+      return json(res, 200, {
+        ready: !!NOTIFY.publicKey(),
+        devices: NOTIFY.listSubs(cid).length,
+        hooked: !!NETLIFY_HOOK_SECRET
+      });
     }
 
-    if (u.pathname === '/api/alerts/add' && req.method === 'POST') {
-      if (!ownId) return json(res, 403, { error: 'Sign in as the client to add a number.' });
-      if (!NOTIFY.twilioReady()) return json(res, 503, { error: 'Text alerts are not switched on yet.' });
+    if (u.pathname === '/api/alerts/off' && req.method === 'POST') {
+      if (!ownId) return json(res, 403, { error: 'Not allowed.' });
       const b = JSON.parse(await readBody(req) || '{}');
-      const phone = ALERTS.toE164(b.phone);
-      if (!phone) return json(res, 400, { error: 'That does not look like a mobile number.' });
-      if (!ALERTS.maySendCode(phone)) return json(res, 429, { error: 'Too many codes for that number. Try again in an hour.' });
+      // Drop just this device when it names its endpoint, otherwise every
+      // device this client has signed up.
+      const subs = NOTIFY.listSubs(ownId);
+      const hit = b.endpoint ? subs.filter(s => s.endpoint === b.endpoint) : subs;
+      hit.forEach(s => NOTIFY.dropSub(s.id));
+      return json(res, 200, { ok: true, removed: hit.length, devices: NOTIFY.listSubs(ownId).length });
+    }
 
-      const added = ALERTS.addRecipient(ownId, phone, b.label);
-      if (added.error) return json(res, 400, { error: added.error });
-      const code = ALERTS.startVerify(ownId, phone);
+    /* The service worker wakes with no payload and asks what happened. It
+       only ever learns about the client whose session it is holding. */
+    if (u.pathname === '/api/alerts/latest' && req.method === 'GET') {
+      if (!ownId) return json(res, 403, { error: 'Not allowed.' });
+      const c = CLIENTS.find(x => x.id === ownId);
+      if (!c || !hasLeadSource(c)) return json(res, 200, { lead: null });
       try {
-        await NOTIFY.sms(`${code} is your code to turn on JRNEE lead alerts. Reply STOP to opt out.`, phone);
-        ALERTS.noteCodeSent(phone);
-      } catch (e) {
-        ALERTS.removeRecipient(ownId, added.recipient.id);   // do not leave a dead row behind
-        console.error('ALERT code send failed', e.message);
-        return json(res, 502, { error: 'Could not text that number. Check it and try again.' });
-      }
-      return json(res, 200, { ok: true, id: added.recipient.id, masked: ALERTS.mask(phone) });
-    }
-
-    if (u.pathname === '/api/alerts/verify' && req.method === 'POST') {
-      if (!ownId) return json(res, 403, { error: 'Not allowed.' });
-      const b = JSON.parse(await readBody(req) || '{}');
-      const phone = ALERTS.toE164(b.phone);
-      if (!phone) return json(res, 400, { error: 'No number.' });
-      const r = ALERTS.checkCode(ownId, phone, b.code);
-      if (!r.ok) return json(res, 400, { error: r.reason });
-      ALERTS.markVerified(ownId, phone);
-      return json(res, 200, { ok: true });
-    }
-
-    if (u.pathname === '/api/alerts/remove' && req.method === 'POST') {
-      if (!ownId) return json(res, 403, { error: 'Not allowed.' });
-      const b = JSON.parse(await readBody(req) || '{}');
-      return json(res, 200, { ok: ALERTS.removeRecipient(ownId, String(b.id || '')) });
-    }
-
-    if (u.pathname === '/api/alerts/toggle' && req.method === 'POST') {
-      if (!ownId) return json(res, 403, { error: 'Not allowed.' });
-      const b = JSON.parse(await readBody(req) || '{}');
-      ALERTS.setEnabled(ownId, !!b.on);
-      return json(res, 200, ALERTS.publicState(ownId, NOTIFY.twilioReady()));
+        const ld = await leadsForDays(c, 7);
+        const lead = (ld && ld.leads && ld.leads[0]) || null;
+        return json(res, 200, { client: c.name, lead });
+      } catch (e) { return json(res, 200, { client: c.name, lead: null }); }
     }
 
     if (u.pathname === '/api/push/key') {
@@ -1374,17 +1313,19 @@ http.createServer(async (req, res) => {
     }
 
     if (u.pathname === '/api/push/subscribe' && req.method === 'POST') {
-      if (!isAdmin) return json(res, 403, { error: 'Not allowed.' });
+      if (!isAdmin && !ownId) return json(res, 403, { error: 'Not allowed.' });
       const b = JSON.parse(await readBody(req) || '{}');
       if (!b.endpoint) return json(res, 400, { error: 'No endpoint.' });
-      const id = NOTIFY.saveSub(b);
-      console.log('PUSH subscribed', id);
+      // An admin subscribing gets JRNEE's own alerts, a client gets their own.
+      // Whose it is comes from the session, never from the request body.
+      const id = NOTIFY.saveSub(b, isAdmin ? null : ownId);
+      console.log('PUSH subscribed', id, isAdmin ? '(jrnee)' : '(' + ownId + ')');
       return json(res, 200, { ok: true, id });
     }
 
     if (u.pathname === '/api/push/test' && req.method === 'POST') {
       if (!isAdmin) return json(res, 403, { error: 'Not allowed.' });
-      const push = await NOTIFY.pushAll();
+      const push = await NOTIFY.pushAll(null);   // never a client's devices
       let sms = null;
       try { sms = await NOTIFY.sms('JRNEE Hub test alert — notifications are working.'); }
       catch (e) { sms = { error: e.message }; }

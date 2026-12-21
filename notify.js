@@ -31,19 +31,30 @@ const b64u = b => Buffer.from(b).toString('base64url');
 /* ---------------- subscriptions on disk ---------------- */
 const subId = sub => crypto.createHash('sha256').update(sub.endpoint).digest('hex').slice(0, 24);
 
-function saveSub(sub) {
+// Each subscription records who it belongs to. A file written before client
+// alerts existed has no `client`, and that absence means JRNEE's own — so the
+// subscriptions already on the disk keep working untouched.
+function saveSub(sub, client) {
   fs.mkdirSync(SUB_DIR, { recursive: true });
   const file = path.join(SUB_DIR, subId(sub) + '.json');
-  fs.writeFileSync(file + '.tmp', JSON.stringify(sub, null, 2));
+  const row = client ? { ...sub, client } : { ...sub };
+  fs.writeFileSync(file + '.tmp', JSON.stringify(row, null, 2));
   fs.renameSync(file + '.tmp', file);
   return subId(sub);
 }
-function listSubs() {
+
+// owner === undefined  -> every subscription
+// owner === null       -> JRNEE's own (no client recorded)
+// owner === '<id>'     -> that client's
+function listSubs(owner) {
   if (!fs.existsSync(SUB_DIR)) return [];
-  return fs.readdirSync(SUB_DIR).filter(f => f.endsWith('.json')).map(f => {
+  const all = fs.readdirSync(SUB_DIR).filter(f => f.endsWith('.json')).map(f => {
     try { return { id: f.replace(/\.json$/, ''), ...JSON.parse(fs.readFileSync(path.join(SUB_DIR, f), 'utf8')) }; }
     catch (e) { return null; }
   }).filter(Boolean);
+  if (owner === undefined) return all;
+  if (owner === null) return all.filter(s => !s.client);
+  return all.filter(s => s.client === owner);
 }
 function dropSub(id) {
   const f = path.join(SUB_DIR, path.basename(id) + '.json');
@@ -97,9 +108,10 @@ function vapidHeader(endpoint) {
 // Deliberately payload-free. Encrypting a push body is aes128gcm + HKDF and is
 // easy to get subtly wrong; an empty push still wakes the service worker, which
 // then fetches the real lead and builds the notification itself.
-async function pushAll() {
+async function pushAll(owner) {
   if (!VAPID_PUBLIC || !VAPID_PRIVATE) return { sent: 0, skipped: 'no VAPID keys set' };
-  const subs = listSubs();
+  const subs = listSubs(owner);
+  if (!subs.length) return { sent: 0, total: 0, skipped: 'nobody subscribed' };
   let sent = 0, gone = 0;
   for (const s of subs) {
     try {
@@ -160,7 +172,7 @@ function leadText(lead) {
 function announce(lead) {
   const results = {};
   Promise.allSettled([
-    pushAll().then(r => results.push = r),
+    pushAll(null).then(r => results.push = r),   // null: JRNEE's own devices only
     sms(leadText(lead)).then(r => results.sms = r)
   ]).then(rs => {
     rs.forEach(r => { if (r.status === 'rejected') console.error('NOTIFY failed:', r.reason && r.reason.message); });
